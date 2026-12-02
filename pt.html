@@ -182,7 +182,8 @@ textarea:focus,.inp:focus{border-color:var(--ink)}
 .mthumb .play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.18)}
 .mdel{position:absolute;top:6px;right:6px;width:28px;height:28px;border-radius:14px;background:rgba(11,11,12,.72);color:#fff;font-size:18px;line-height:1}
 .madd{border:1.5px dashed #C9CDD4;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12.5px;font-weight:700;color:var(--muted);cursor:pointer}
-.madd b{font-size:24px;font-weight:500;line-height:1}.madd input{display:none}
+.madd b{font-size:24px;font-weight:500;line-height:1}.madd{position:relative}
+.pfile{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0;z-index:2}
 .mup{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;font-size:12px;font-weight:700;color:var(--muted);padding:6px;background:rgba(242,244,247,.9)}
 .mcap{position:absolute;left:6px;bottom:6px;background:rgba(11,11,12,.7);color:#fff;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700}
 .btile{position:relative;aspect-ratio:3/4;border-radius:12px;overflow:hidden;background:var(--soft);display:flex;align-items:center;justify-content:center;color:var(--muted)}
@@ -970,7 +971,7 @@ function mediaGrid(list,opt){
   if(!list.length&&!opt.add)return '';
   let h='<div class="mgrid">'+list.map((m,i)=>'<div class="mitem"><button class="mthumb" data-a="viewmedia" data-k="'+esc(m.key)+'" data-t="'+m.type+'" aria-label="'+(m.type==='video'?'영상 보기':'사진 크게 보기')+'">'+(m.type==='video'?'<video src="'+mediaUrl(m.key)+'#t=0.1" preload="metadata" muted playsinline></video>'+PLAY:'<img src="'+mediaUrl(m.key)+'" loading="lazy" alt="">')+'</button>'+(opt.del?'<button class="mdel" data-a="mrm" data-v="'+esc(m.key)+'" data-c="'+opt.ctx+'" aria-label="삭제">×</button>':'')+'</div>').join('');
   if(opt.add&&S.up&&S.up.ctx===opt.ctx)h+='<div class="mitem"><div class="mup" id="upmsg">'+esc(S.up.msg||'올리는 중…')+'</div></div>';
-  else if(opt.add&&list.length<(opt.max||6))h+='<label class="mitem madd"><b>+</b>'+(opt.label||'사진·영상')+'<input type="file" accept="'+(opt.accept||'image/*,video/*')+'" data-f="mfile" data-c="'+opt.ctx+'" aria-label="'+(opt.label||'사진·영상')+' 추가"></label>';
+  else if(opt.add&&list.length<(opt.max||6))h+='<label class="mitem madd"><b>+</b>'+(opt.label||'사진·영상')+'<input type="file" class="pfile" accept="'+(opt.accept||'image/*,video/*')+'" data-f="mfile" data-c="'+opt.ctx+'" aria-label="'+(opt.label||'사진·영상')+' 추가"></label>';
   return h+'</div>';
 }
 async function onFile(file,ctx){
@@ -1006,7 +1007,7 @@ function ovBodyAdd(o){
   h+='<div><label class="lbl" for="bd">찍은 날</label><input class="inp" id="bd" type="date" data-f="bdate" value="'+o.date+'" style="height:46px"></div>';
   const last=bodyOf(o.m).filter(x=>x.angle===o.angle).pop();
   h+='<div class="bshot">'+(o.key?'<img src="'+mediaUrl(o.key)+'" alt="올린 사진">':(last?'<img class="ghost" src="'+mediaUrl(last.key)+'" alt="">':'')+'<span class="bph2">'+IC.person+'</span>')+(S.up&&S.up.ctx==='body'?'<div class="mup" id="upmsg">'+esc(S.up.msg||'올리는 중…')+'</div>':'')+'</div>';
-  h+='<label class="btn ghost" style="cursor:pointer">'+(o.key?'다른 사진으로 바꾸기':'사진 고르기 · 찍기')+'<input type="file" accept="image/*" data-f="mfile" data-c="body" style="display:none"></label>';
+  h+='<label class="btn ghost" style="cursor:pointer;position:relative;overflow:hidden">'+(o.key?'다른 사진으로 바꾸기':'사진 고르기 · 찍기')+'<input type="file" class="pfile" accept="image/*" data-f="mfile" data-c="body" aria-label="눈바디 사진 고르기"></label>';
   if(last&&!o.key)h+='<p class="ds" style="margin:0">흐리게 보이는 건 지난번 '+o.angle+' 사진('+md(last.date)+')이에요. 같은 거리·자세로 찍으면 비교가 잘 돼요.</p>';
   if(L.length)h+='<h2>올린 사진 <small>'+L.length+'장</small></h2><div class="mgrid">'+L.map(x=>'<div class="mitem"><button class="mthumb" data-a="viewmedia" data-k="'+esc(x.key)+'" data-t="image"><img src="'+mediaUrl(x.key)+'" loading="lazy" alt=""></button><span class="mcap">'+x.angle+' '+md(x.date)+'</span>'+(x.author===ME?'<button class="mdel" data-a="delbody" data-v="'+x.id+'" aria-label="삭제">×</button>':'')+'</div>').join('')+'</div>';
   return h+'</main><div class="foot"><button class="btn" data-a="savebody"'+(o.key?'':' disabled')+'>저장</button></div>';
