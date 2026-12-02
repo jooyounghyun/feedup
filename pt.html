@@ -189,9 +189,16 @@ textarea:focus,.inp:focus{border-color:var(--ink)}
 .btile{position:relative;aspect-ratio:3/4;border-radius:12px;overflow:hidden;background:var(--soft);display:flex;align-items:center;justify-content:center;color:var(--muted)}
 .btile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .btile .bl{position:absolute;left:6px;bottom:6px;background:rgba(11,11,12,.72);color:#fff;border-radius:6px;padding:2px 7px;font-size:11.5px;font-weight:700}
-.bshot{position:relative;aspect-ratio:3/4;border-radius:16px;overflow:hidden;background:var(--soft);display:flex;align-items:center;justify-content:center;color:#B9BDC6}
+.bshot{position:relative;aspect-ratio:3/4;max-height:calc(100svh - 330px);min-height:180px;margin:0 auto;width:100%;border-radius:16px;overflow:hidden;background:var(--soft);display:flex;align-items:center;justify-content:center;color:#B9BDC6}
 .bshot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.bshot img.ghost{opacity:.35}
 .bph2 svg{width:64px;height:64px}
+.bph2{display:flex;flex-direction:column;align-items:center;gap:8px;position:relative;z-index:1}
+.bph2 b{font-size:14px;font-weight:800;color:var(--ink);background:#fff;border:1px solid var(--line);padding:8px 16px;border-radius:999px}
+.bchg{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:3;background:rgba(15,17,21,.72);color:#fff;font-size:13.5px;font-weight:800;padding:9px 16px;border-radius:999px;white-space:nowrap;overflow:hidden;cursor:pointer}
+.brow{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brow .lbl{margin:0}
+.bdate{flex:0 0 auto;width:168px;min-width:0;max-width:60%;height:42px;-webkit-appearance:none;appearance:none;text-align:left;font-size:15px;font-weight:700;padding:0 12px;line-height:42px}
+.bdate::-webkit-date-and-time-value{text-align:left}
 .cmp img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .cmp .before{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--x)) 0 0)}
 .viewer{min-height:100vh;background:#000;display:flex;align-items:center;justify-content:center;position:relative}
@@ -1004,13 +1011,12 @@ function ovBodyAdd(o){
   const L=bodyOf(o.m).slice().reverse();
   let h=ebar('눈바디 사진','저장','savebody')+'<main>'+(o.m!==ME?'<p class="ds" style="margin:0;font-weight:700">'+esc(pName(o.m))+' 회원</p>':'');
   h+='<div><span class="lbl">각도</span><div class="seg">'+ANGLES.map(a=>'<button style="flex:1" class="'+(o.angle===a?'on':'')+'" data-a="bangle" data-v="'+a+'">'+a+'</button>').join('')+'</div></div>';
-  h+='<div><label class="lbl" for="bd">찍은 날</label><input class="inp" id="bd" type="date" data-f="bdate" value="'+o.date+'" style="height:46px"></div>';
+  h+='<div class="brow"><label class="lbl" for="bd">찍은 날</label><input class="inp bdate" id="bd" type="date" data-f="bdate" value="'+o.date+'"></div>';
   const last=bodyOf(o.m).filter(x=>x.angle===o.angle).pop();
-  h+='<div class="bshot">'+(o.key?'<img src="'+mediaUrl(o.key)+'" alt="올린 사진">':(last?'<img class="ghost" src="'+mediaUrl(last.key)+'" alt="">':'')+'<span class="bph2">'+IC.person+'</span>')+(S.up&&S.up.ctx==='body'?'<div class="mup" id="upmsg">'+esc(S.up.msg||'올리는 중…')+'</div>':'')+'</div>';
-  h+='<label class="btn ghost" style="cursor:pointer;position:relative;overflow:hidden">'+(o.key?'다른 사진으로 바꾸기':'사진 고르기 · 찍기')+'<input type="file" class="pfile" accept="image/*" data-f="mfile" data-c="body" aria-label="눈바디 사진 고르기"></label>';
+  h+='<div class="bshot">'+(o.key?'<img src="'+mediaUrl(o.key)+'" alt="올린 사진">':(last?'<img class="ghost" src="'+mediaUrl(last.key)+'" alt="">':'')+'<span class="bph2">'+IC.person+'<b>눌러서 사진 고르기 · 찍기</b></span>')+(S.up&&S.up.ctx==='body'?'<div class="mup" id="upmsg">'+esc(S.up.msg||'올리는 중…')+'</div>':'')+(o.key?'<label class="bchg">다른 사진으로 바꾸기<input type="file" class="pfile" accept="image/*" data-f="mfile" data-c="body" aria-label="다른 사진 고르기"></label>':'<input type="file" class="pfile" accept="image/*" data-f="mfile" data-c="body" aria-label="눈바디 사진 고르기">')+'</div>';
   if(last&&!o.key)h+='<p class="ds" style="margin:0">흐리게 보이는 건 지난번 '+o.angle+' 사진('+md(last.date)+')이에요. 같은 거리·자세로 찍으면 비교가 잘 돼요.</p>';
   if(L.length)h+='<h2>올린 사진 <small>'+L.length+'장</small></h2><div class="mgrid">'+L.map(x=>'<div class="mitem"><button class="mthumb" data-a="viewmedia" data-k="'+esc(x.key)+'" data-t="image"><img src="'+mediaUrl(x.key)+'" loading="lazy" alt=""></button><span class="mcap">'+x.angle+' '+md(x.date)+'</span>'+(x.author===ME?'<button class="mdel" data-a="delbody" data-v="'+x.id+'" aria-label="삭제">×</button>':'')+'</div>').join('')+'</div>';
-  return h+'</main><div class="foot"><button class="btn" data-a="savebody"'+(o.key?'':' disabled')+'>저장</button></div>';
+  return h+'</main><div class="foot">'+(o.key?'<button class="btn" data-a="savebody">저장</button>':'<label class="btn" style="cursor:pointer;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center">사진 고르기 · 찍기<input type="file" class="pfile" accept="image/*" data-f="mfile" data-c="body" aria-label="눈바디 사진 고르기"></label>')+'</div>';
 }
 function nearestInbody(m,d){const L=inbodyOf(m);if(!L.length)return null;let best=null;L.forEach(x=>{if(x.date<=d)best=x;});return best||L[0];}
 function ovCompare(o){
