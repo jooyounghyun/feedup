@@ -199,6 +199,7 @@ textarea:focus,.inp:focus{border-color:var(--ink)}
 .brow .lbl{margin:0}
 .bdate{flex:0 0 auto;width:168px;min-width:0;max-width:60%;height:42px;-webkit-appearance:none;appearance:none;text-align:left;font-size:15px;font-weight:700;padding:0 12px;line-height:42px}
 .bdate::-webkit-date-and-time-value{text-align:left}
+.cmp .cdel{position:absolute;bottom:10px;z-index:3;background:rgba(11,11,12,.66);color:#fff;border:0;border-radius:999px;padding:6px 11px;font-size:12px;font-weight:800;cursor:pointer;font-family:inherit}
 .cmp img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .cmp .before{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--x)) 0 0)}
 .viewer{min-height:100vh;background:#000;display:flex;align-items:center;justify-content:center;position:relative}
@@ -1025,7 +1026,7 @@ function ovCompare(o){
   if(L.length<2)return h+'<div class="empty">'+o.angle+' 사진이 '+(L.length?'1장뿐이에요.':'없어요.')+'<br>같은 각도 사진이 2장 이상 있어야 비교할 수 있어요.</div><button class="btn" data-a="open" data-v="bodyadd" data-i="'+o.m+'" data-g="'+o.angle+'">+ '+o.angle+' 사진 올리기</button></main>';
   const a=L.find(x=>x.id===o.a)||L[0],b=L.find(x=>x.id===o.b)||L[L.length-1];
   const sel=(k,cur)=>'<select class="inp" data-f="'+k+'" style="height:44px" aria-label="'+(k==='ca'?'비교 시작':'비교 끝')+'">'+L.map(x=>'<option value="'+x.id+'"'+(x.id===cur.id?' selected':'')+'>'+md(x.date)+'</option>').join('')+'</select>';
-  h+='<div class="cmp" id="cmp"><img src="'+mediaUrl(b.key)+'" alt="AFTER"><div class="before"><img src="'+mediaUrl(a.key)+'" alt="BEFORE"></div><div class="line"></div><div class="knob">'+IC.arrows+'</div><span class="tag" style="left:12px;background:rgba(11,11,12,.78)">BEFORE '+md(a.date)+'</span><span class="tag" style="right:12px;background:'+A+'">AFTER '+md(b.date)+'</span><input type="range" min="0" max="100" value="50" data-f="cmp" aria-label="비교 위치"></div>';
+  h+='<div class="cmp" id="cmp"><img src="'+mediaUrl(b.key)+'" alt="AFTER"><div class="before"><img src="'+mediaUrl(a.key)+'" alt="BEFORE"></div><div class="line"></div><div class="knob">'+IC.arrows+'</div><span class="tag" style="left:12px;background:rgba(11,11,12,.78)">BEFORE '+md(a.date)+'</span><span class="tag" style="right:12px;background:'+A+'">AFTER '+md(b.date)+'</span><input type="range" min="0" max="100" value="50" data-f="cmp" aria-label="비교 위치">'+(a.author===ME?'<button class="cdel" style="left:10px" data-a="delbody" data-v="'+a.id+'" aria-label="비포 사진 지우기">× 지우기</button>':'')+(b.author===ME?'<button class="cdel" style="right:10px" data-a="delbody" data-v="'+b.id+'" aria-label="애프터 사진 지우기">× 지우기</button>':'')+'</div>';
   h+='<div class="ds" style="text-align:center;margin:0">사진 위를 좌우로 밀어서 비교해요</div>';
   h+='<div class="grid2" style="gap:8px"><div><span class="lbl">비포</span>'+sel('ca',a)+'</div><div><span class="lbl">애프터</span>'+sel('cb',b)+'</div></div>';
   const ia=nearestInbody(o.m,a.date),ib=nearestInbody(o.m,b.date);
