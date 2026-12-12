@@ -936,8 +936,9 @@ async function pushTo(env, userId, msg) {
   let ok = 0;
   for (const r of rows) {
     const sub = JSON.parse(r.data);
+    const m = sub.lang === 'en' && msg.en ? Object.assign({}, msg, msg.en, { en: undefined }) : msg;
     try {
-      const st = await sendPush(env, sub, msg);
+      const st = await sendPush(env, sub, m);
       if (st === 404 || st === 410) await delDoc(env, 'pushsub', r.id); else if (st < 300) ok++;
     } catch (e) { console.error('push', e); }
   }
@@ -947,7 +948,7 @@ async function pushSub(env, ME, b) {
   const sub = b && b.sub, ep = sub && str(sub.endpoint, 1000);
   if (!ep || !sub.keys || !sub.keys.p256dh || !sub.keys.auth || !pushOk(env, ep)) return fail('알림을 켜지 못했어요. 다른 브라우저로 시도해 주세요.');
   const id = 'p' + (await sha(ep)).slice(0, 40);
-  await putDoc(env, 'pushsub', id, { endpoint: ep, keys: { p256dh: str(sub.keys.p256dh, 200), auth: str(sub.keys.auth, 100) }, at: Date.now() }, { owner: ME });
+  await putDoc(env, 'pushsub', id, { endpoint: ep, keys: { p256dh: str(sub.keys.p256dh, 200), auth: str(sub.keys.auth, 100) }, lang: b.lang === 'en' ? 'en' : 'ko', at: Date.now() }, { owner: ME });
   return J({ ok: true });
 }
 async function pushUnsub(env, ME, b) {
@@ -963,6 +964,9 @@ async function runReminders(env, when) {
   const label = t.slice(5).replace('-', '.') + '(' + WD[new Date(t + 'T00:00:00Z').getUTCDay()] + ')';
   const hm = (x) => { const m = /^(\d{2}):(\d{2})$/.exec(x || ''); if (!m) return x || ''; const h = +m[1]; return (h < 12 ? '오전 ' : '오후 ') + ((h % 12) || 12) + '시' + (m[2] !== '00' ? ' ' + (+m[2]) + '분' : ''); };
   const all = async (q, ...b) => ((await env.DB.prepare(q).bind(...b).all()).results || []).map((r) => JSON.parse(r.data));
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], WDE = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const labelEn = WDE[new Date(t + 'T00:00:00Z').getUTCDay()] + ', ' + MON[+t.slice(5, 7) - 1] + ' ' + (+t.slice(8, 10));
+  const hmEn = (x) => { const m = /^(\d{2}):(\d{2})$/.exec(x || ''); if (!m) return x || ''; const h = +m[1]; return ((h % 12) || 12) + ':' + m[2] + (h < 12 ? ' AM' : ' PM'); };
   const golf = (await all("SELECT data FROM docs WHERE col='gclass' AND json_extract(data,'$.date')=?", t)).filter((c) => c.status !== 'done').map((c) => ({ coach: c.coachId, who: c.playerId, time: c.time, memo: c.memo, pt: false }));
   const pt = (await all("SELECT data FROM docs WHERE col='ptdocs' AND json_extract(data,'$.kind')='class' AND json_extract(data,'$.date')=?", t)).filter((c) => c.status !== 'done').map((c) => ({ coach: c.author, who: c.memberId, time: c.time, memo: c.memo, pt: true }));
   const list = golf.concat(pt);
@@ -972,13 +976,13 @@ async function runReminders(env, when) {
   (await rowsIn(env, 'profiles', 'id', ids)).forEach((r) => { names[r.id] = JSON.parse(r.data).name || ''; });
   let sent = 0;
   for (const x of list) {
-    sent += await pushTo(env, x.who, { title: x.pt ? '내일 PT 수업이 있어요' : '내일 레슨이 있어요', body: label + ' ' + hm(x.time) + ' · ' + (names[x.coach] || (x.pt ? '트레이너' : '코치')) + (x.memo ? ' · ' + x.memo : ''), url: x.pt ? '/pt' : '/', tag: 'remind-' + t });
+    sent += await pushTo(env, x.who, { title: x.pt ? '내일 PT 수업이 있어요' : '내일 레슨이 있어요', body: label + ' ' + hm(x.time) + ' · ' + (names[x.coach] || (x.pt ? '트레이너' : '코치')) + (x.memo ? ' · ' + x.memo : ''), url: x.pt ? '/pt' : '/', tag: 'remind-' + t, en: { title: x.pt ? 'You have a PT session tomorrow' : 'You have a lesson tomorrow', body: labelEn + ' ' + hmEn(x.time) + ' · ' + (names[x.coach] || (x.pt ? 'Trainer' : 'Coach')) + (x.memo ? ' · ' + x.memo : '') } });
   }
   const byCoach = {};
   list.forEach((x) => { (byCoach[x.coach + (x.pt ? ':pt' : '')] = byCoach[x.coach + (x.pt ? ':pt' : '')] || []).push(x); });
   for (const k of Object.keys(byCoach)) {
     const xs = byCoach[k].sort((a, b) => (a.time || '').localeCompare(b.time || '')), pt = k.endsWith(':pt'), c = k.replace(':pt', '');
-    sent += await pushTo(env, c, { title: '내일 ' + (pt ? '수업' : '레슨') + ' ' + xs.length + '건이 있어요', body: label + ' ' + xs.map((x) => hm(x.time) + ' ' + (names[x.who] || '')).join(', '), url: pt ? '/pt' : '/', tag: 'remindc-' + t });
+    sent += await pushTo(env, c, { title: '내일 ' + (pt ? '수업' : '레슨') + ' ' + xs.length + '건이 있어요', body: label + ' ' + xs.map((x) => hm(x.time) + ' ' + (names[x.who] || '')).join(', '), url: pt ? '/pt' : '/', tag: 'remindc-' + t, en: { title: xs.length + (pt ? ' session' : ' lesson') + (xs.length > 1 ? 's' : '') + ' tomorrow', body: labelEn + ' ' + xs.map((x) => hmEn(x.time) + ' ' + (names[x.who] || '')).join(', ') } });
   }
   return { date: t, lessons: list.length, sent };
 }
@@ -1026,7 +1030,7 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/push/key' && m === 'GET') return J({ key: (await vapidKeys(env)).pub });
     if (path === '/push/sub' && m === 'POST') return await pushSub(env, ME, await body(req));
     if (path === '/push/unsub' && m === 'POST') return await pushUnsub(env, ME, await body(req));
-    if (path === '/push/test' && m === 'POST') { const n = await pushTo(env, ME, { title: 'FeedUp 알림 테스트', body: '알림이 잘 와요! 레슨·수업 하루 전 오후 2시에 알려 드릴게요.', url: '/' }); return n ? J({ ok: true, sent: n }) : fail('이 기기로 알림을 보내지 못했어요. 알림을 껐다가 다시 켜 주세요.'); }
+    if (path === '/push/test' && m === 'POST') { const n = await pushTo(env, ME, { title: 'FeedUp 알림 테스트', body: '알림이 잘 와요! 레슨·수업 하루 전 오후 2시에 알려 드릴게요.', en: { title: 'FeedUp test notification', body: 'Notifications work! We\'ll remind you at 2 PM the day before each lesson/session.' }, url: '/' }); return n ? J({ ok: true, sent: n }) : fail('이 기기로 알림을 보내지 못했어요. 알림을 껐다가 다시 켜 주세요.'); }
     if (path === '/admin/remind' && m === 'POST') return (await isAdmin(env, user)) ? J(await runReminders(env, Date.now())) : fail('관리자만 쓸 수 있어요.', 403);
     if (path === '/ptfeedback' && m === 'POST') return await ptFeedback(env, ME, await body(req));
     if (path === '/admin/ptfeedback' && m === 'GET') return (await isAdmin(env, user)) ? await ptFeedbackList(env) : fail('관리자만 볼 수 있어요.', 403);

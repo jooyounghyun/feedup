@@ -2,6 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<script src="/i18n.js?v=1"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#FFFFFF">
@@ -317,6 +318,7 @@ const monday=s=>{const d=pd(s),k=(d.getDay()+6)%7;return addD(s,-k);};
 const rid=()=>{const a=new Uint8Array(6);crypto.getRandomValues(a);return [...a].map(x=>x.toString(16).padStart(2,'0')).join('');};
 const fmt=n=>Math.round(n).toLocaleString();
 
+const LSW=c=>window.FU_I18N?FU_I18N.switchHTML(c):'';
 const API={async req(p,o={}){
   const r=await fetch('/api'+p,{method:o.method||'GET',credentials:'same-origin',headers:o.body?{'content-type':'application/json'}:{},body:o.body?JSON.stringify(o.body):undefined});
   let j={};try{j=await r.json();}catch(e){}
@@ -398,7 +400,7 @@ function agBlock(){
 }
 function vAuth(){
   const su=S.auth==='signup',D=S.drafts;
-  let h='<div class="onb"><div><span class="logo" style="font-size:40px">FeedUp.</span><span class="chip" style="font-size:13px">PT</span></div><p class="sub" style="margin:6px 0 26px;font-size:15px">트레이너와 회원을 기록으로 잇는 PT 앱</p>';
+  let h='<div class="onb"><div style="display:flex;justify-content:flex-end;margin-bottom:10px">'+LSW()+'</div><div><span class="logo" style="font-size:40px">FeedUp.</span><span class="chip" style="font-size:13px">PT</span></div><p class="sub" style="margin:6px 0 26px;font-size:15px">트레이너와 회원을 기록으로 잇는 PT 앱</p>';
   if(su)h+='<label class="lbl" for="aname">이름</label><input class="inp big-in" id="aname" data-f="name" value="'+esc(D.name||'')+'" placeholder="트레이너와 회원에게 보여요" autocomplete="name">';
   h+='<label class="lbl" for="aemail"'+(su?' style="margin-top:16px"':'')+'>이메일</label><input class="inp big-in" id="aemail" type="email" data-f="email" value="'+esc(D.email||'')+'" placeholder="example@email.com" autocomplete="email" inputmode="email">';
   h+='<label class="lbl" for="apw" style="margin-top:16px">비밀번호</label><input class="inp big-in" id="apw" type="password" data-f="pw" value="'+esc(D.pw||'')+'" placeholder="'+(su?'8자 이상':'비밀번호')+'" autocomplete="'+(su?'new-password':'current-password')+'">';
@@ -444,7 +446,7 @@ const PUSH={
     const raw=atob(key.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-key.length%4)%4));
     let sub=await reg.pushManager.getSubscription();
     if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(raw,c=>c.charCodeAt(0))});
-    await API.req('/push/sub',{method:'POST',body:{sub:sub.toJSON()}});PUSH.st='on';
+    await API.req('/push/sub',{method:'POST',body:{sub:sub.toJSON(),lang:window.FU_I18N?FU_I18N.lang:'ko'}});PUSH.st='on';
   },
   async off(){
     const r=await navigator.serviceWorker.getRegistration();const sub=r&&await r.pushManager.getSubscription();
@@ -583,7 +585,7 @@ function vReport(){
 /* ---------- 내 정보 ---------- */
 function vMe(){
   const me=prof(ME)||{},nm=S.drafts.myname!=null?S.drafts.myname:me.name;
-  let h='<h2 style="margin-top:4px">이름</h2><div style="display:flex;gap:8px"><input class="inp" data-f="myname" value="'+esc(nm||'')+'" style="height:46px"><button class="pill on" data-a="savename" style="flex-shrink:0">저장</button></div>';
+  let h='<h2 style="margin-top:4px">언어 · Language</h2><div>'+LSW('card')+'</div><h2>이름</h2><div style="display:flex;gap:8px"><input class="inp" data-f="myname" value="'+esc(nm||'')+'" style="height:46px"><button class="pill on" data-a="savename" style="flex-shrink:0">저장</button></div>';
   const mine=links().filter(l=>l.playerId===ME);
   h+='<h2>내 트레이너</h2><div class="card" style="padding:4px 14px">'+(mine.length?mine.map(l=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)"><span style="font-weight:700">'+esc(pName(l.coachId))+(l.status==='pending'?' <span class="badge b-warn">승인 대기</span>':'')+'</span><button class="lnk" style="color:var(--bad)" data-a="unlink" data-v="'+l.id+'">'+(l.status==='pending'?'요청 취소':'연결 해제')+'</button></div>').join(''):'<p class="ds" style="padding:8px 0">연결된 트레이너가 없어요.</p>')+'</div>';
   h+='<div style="display:flex;gap:8px"><input class="inp" data-f="joincode" value="'+esc(S.drafts.joincode||'')+'" placeholder="트레이너에게 받은 코드 6자리" maxlength="8" autocapitalize="characters" style="height:46px"><button class="pill on" data-a="join" style="flex-shrink:0">연결 요청</button></div>';
