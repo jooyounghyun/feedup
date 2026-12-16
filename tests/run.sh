@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# FeedUp 로컬 테스트 실행기. 매번 새 로컬 D1(가짜)을 만들고, 운영 서버·운영 DB 에는 연결하지 않아요.
+#   cd tests && npm install && npm test
+set -euo pipefail
+cd "$(dirname "$0")"
+PORT="${PORT:-8788}"
+CFG=wrangler.test.jsonc
+WR="npx --no-install wrangler"
+
+rm -rf .state && mkdir -p .state
+echo "▶ 로컬 DB 준비"
+$WR d1 execute DB --local --config "$CFG" --persist-to .state/api  --file ../schema.sql >/dev/null
+$WR d1 execute DB --local --config "$CFG" --persist-to .state/race --file ../schema.sql >/dev/null
+
+echo "▶ 로컬 서버 시작 (port $PORT)"
+if curl -s -o /dev/null "http://localhost:$PORT/"; then echo "port $PORT 이 이미 사용 중이에요. PORT=다른번호 로 실행해 주세요."; exit 1; fi
+setsid $WR dev --config "$CFG" --local --persist-to .state/api --port "$PORT" --test-scheduled > .state/dev.log 2>&1 &
+DEV=$!
+stop_dev() { kill -- -"$DEV" 2>/dev/null || true; }
+trap stop_dev EXIT
+for i in $(seq 1 60); do curl -s -o /dev/null "http://localhost:$PORT/" && break; sleep 1; done
+
+echo "▶ API 통합 테스트"
+BASE="http://localhost:$PORT/api" node api.test.mjs
+echo "▶ 예약 작업(cron) 1회 실행"
+curl -sf "http://localhost:$PORT/__scheduled?cron=0+5+*+*+*" >/dev/null && echo "cron OK"
+stop_dev
+
+echo "▶ 경쟁 상황 테스트"
+node race.test.mjs

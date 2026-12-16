@@ -1,0 +1,10 @@
+// 로컬 테스트 전용 설정. 운영 DB·R2 와 무관한 가짜 ID 를 써요. (wrangler --local 로만 사용)
+{
+  "name": "feedup-localtest",
+  "main": "../src/index.js",
+  "compatibility_date": "2026-10-01",
+  "assets": { "directory": "../public", "binding": "ASSETS" },
+  "d1_databases": [{ "binding": "DB", "database_name": "feedup-localtest", "database_id": "00000000-0000-0000-0000-000000000000" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "feedup-localtest" }],
+  "vars": { "ADMIN_EMAILS": "admin@test.local" }
+}

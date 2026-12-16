@@ -1,0 +1,12 @@
+{
+  "name": "feedup-tests",
+  "private": true,
+  "type": "module",
+  "description": "FeedUp 로컬 테스트 (운영 서버·운영 DB 에 연결하지 않음)",
+  "scripts": {
+    "test": "bash run.sh"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
