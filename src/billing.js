@@ -324,20 +324,42 @@ export function makeBilling(h) {
     const player = str(b.player, 60), from = str(b.from, 60), to = str(b.to, 60);
     const pros = await prosOf(env, am.id, am.academy);
     if (!pros.includes(from) || !pros.includes(to) || from === to) return fail('소속 프로를 확인해 주세요.', 400);
-    const old = await getDoc(env, 'links', from + '__' + player);
-    if (!old || old.status !== 'active' || (await linkSport(env, old)) !== 'golf') return fail('이 프로가 담당하는 선수가 아니에요.', 404);
-    const ex = await getDoc(env, 'links', to + '__' + player);
+    const fromId = from + '__' + player, toId = to + '__' + player;
+    // 기존 연결을 "읽은 그대로의 원문"으로 받아 둬요. 저장할 때 이 원문과 같을 때만 옮겨요(그 사이 바뀌면 취소)
+    const row = await env.DB.prepare("SELECT data FROM docs WHERE col='links' AND id=?").bind(fromId).first();
+    const old = row ? JSON.parse(row.data) : null;
+    if (!old || old.status !== 'active' || old.coachId !== from || old.playerId !== player || (await linkSport(env, old)) !== 'golf') return fail('이 프로가 담당하는 선수가 아니에요.', 404);
+    const ex = await getDoc(env, 'links', toId);
     if (ex) return fail('이미 그 프로와 연결된 선수예요.', 409);
     const diff = await sameSpace(env, player, to);
     if (diff) return fail('선수와 프로의 사용 방식(아카데미/개인)이 달라 옮길 수 없어요. 관리자에게 문의해 주세요.', 409);
-    // 새 연결 추가와 예전 연결 삭제를 한 번에 (중간에 실패해도 둘 다 되거나 둘 다 안 돼요)
+    // 이번 요청만의 표시. 예전 연결 삭제는 "이번 요청이 새 연결을 만들었을 때만" 일어나요
+    const tid = 't' + rand(10);
+    const now = Date.now();
+    const next = { coachId: to, playerId: player, status: 'active', sport: 'golf', createdAt: now, approvedAt: now, transferredFrom: from, transferredBy: ME, transferId: tid };
+    const memberActive = `EXISTS (SELECT 1 FROM docs m WHERE m.col='amember' AND m.id=? AND m.coach=? AND json_extract(m.data,'$.status')='active')`;
+    // batch 는 한 트랜잭션: 둘 다 되거나 둘 다 안 돼요
     const res = await env.DB.batch([
-      env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) SELECT 'links',?,NULL,?,?,?,? WHERE EXISTS (SELECT 1 FROM docs WHERE col='links' AND id=? AND json_extract(data,'$.status')='active') ON CONFLICT(col,id) DO NOTHING")
-        .bind(to + '__' + player, player, to, JSON.stringify({ coachId: to, playerId: player, status: 'active', sport: 'golf', createdAt: Date.now(), approvedAt: Date.now(), transferredFrom: from, transferredBy: ME }), Date.now(), from + '__' + player),
-      env.DB.prepare("DELETE FROM docs WHERE col='links' AND id=? AND EXISTS (SELECT 1 FROM docs WHERE col='links' AND id=? AND coach=? AND json_extract(data,'$.transferredFrom')=? AND json_extract(data,'$.status')='active')").bind(from + '__' + player, to + '__' + player, to, from),
+      env.DB.prepare(
+        "INSERT INTO docs(col,id,owner,player,coach,data,updated) SELECT 'links',?,NULL,?,?,?,? WHERE " +
+        // ① 기존 연결이 읽은 원문 그대로 (해제·다른 담당 변경·재연결이 끼어들면 실패)
+        "EXISTS (SELECT 1 FROM docs WHERE col='links' AND id=? AND data=?)" +
+        // ② 지금도 이 아카데미 대표이고, 두 프로 모두 활성 소속
+        " AND EXISTS (SELECT 1 FROM docs a WHERE a.col='academies' AND a.id=? AND json_extract(a.data,'$.ownerId')=?)" +
+        ' AND ' + memberActive + ' AND ' + memberActive +
+        // ③ 이 아카데미에서 이 선수의 다른 활성 연결이 없어요 (중복 활성 연결 방지)
+        ` AND NOT EXISTS (SELECT 1 FROM docs l WHERE l.col='links' AND l.player=? AND l.id<>? AND l.coach IN (${ACTIVE_PROS}) AND ${ACTIVE('l')} AND ${GOLF('l')})` +
+        ' ON CONFLICT(col,id) DO NOTHING'
+      ).bind(toId, player, to, JSON.stringify(next), now, fromId, row.data, am.id, ME, from, am.id, to, am.id, player, fromId, am.id),
+      // ④ 기존 연결 삭제: 원문이 그대로이고, 이번 요청(tid)이 새 연결을 만든 경우에만
+      env.DB.prepare("DELETE FROM docs WHERE col='links' AND id=? AND data=? AND EXISTS (SELECT 1 FROM docs WHERE col='links' AND id=? AND json_extract(data,'$.transferId')=?)")
+        .bind(fromId, row.data, toId, tid),
     ]);
-    if (!((res[0].meta && res[0].meta.changes) || 0)) return fail('다른 요청이 먼저 처리돼서 옮기지 못했어요. 새로고침 후 다시 시도해 주세요.', 409);
-    return J({ ok: true });
+    const ch = (r) => (r && r.meta && r.meta.changes) || 0;
+    if (ch(res[0]) === 1 && ch(res[1]) === 1) return J({ ok: true });
+    // 한 트랜잭션이라 한쪽만 될 수는 없지만, 만약을 위해 이번 요청이 만든 새 연결만 되돌려요
+    if (ch(res[0])) await env.DB.prepare("DELETE FROM docs WHERE col='links' AND id=? AND json_extract(data,'$.transferId')=?").bind(toId, tid).run();
+    return fail('그 사이 연결이 바뀌어서 옮기지 못했어요. 새로고침 후 다시 확인해 주세요.', 409);
   }
 
   /* ----- 대표 통합 조회 + 아카데미 성장 리포트 (개인 메모·사진은 보내지 않고 숫자만) ----- */

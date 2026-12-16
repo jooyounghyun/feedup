@@ -484,11 +484,15 @@ async function write(env, ME, b) {
       return J({ ok: true });
     }
     case 'links': {
-      const cur = await getDoc(env, col, id);
+      const raw = await env.DB.prepare('SELECT data FROM docs WHERE col=? AND id=?').bind(col, id).first();
+      const cur = raw ? JSON.parse(raw.data) : null;
       if (!cur) return fail('연결 정보를 찾지 못했어요.', 404);
       if (del) {
         if (cur.coachId !== ME && cur.playerId !== ME) return deny();
-        await delDoc(env, col, id); return J({ ok: true });
+        // 읽은 그대로일 때만 지워요. 그 사이 담당 변경·승인 등으로 바뀌었으면 지우지 않고 알려 줘요
+        const r = await env.DB.prepare('DELETE FROM docs WHERE col=? AND id=? AND data=?').bind(col, id, raw.data).run();
+        if (!((r.meta && r.meta.changes) || 0)) return fail('그 사이 연결 정보가 바뀌었어요(담당 프로 변경 등). 새로고침 후 다시 확인해 주세요.', 409);
+        return J({ ok: true });
       }
       if (cur.coachId !== ME || data.status !== 'active') return deny();
       if (cur.status !== 'active' && (await linkSport(env, cur)) === 'golf') {
