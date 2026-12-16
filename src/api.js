@@ -2,6 +2,8 @@
 // 바인딩: env.DB (D1), 비밀값: env.ANTHROPIC_API_KEY
 // 선택: env.AI_ENABLED('true'일 때만 AI 호출), env.ANTHROPIC_MODEL, env.AI_DAILY_LIMIT
 
+import { makeBilling } from './billing.js';
+
 const FIELD = 'golf';
 const TERMS_VERSION = '2026-10-draft';
 const SESS = 'fu_sess';
@@ -140,6 +142,9 @@ async function signup(req, env) {
   if (!name) return fail('이름을 입력해 주세요.');
   const ag = checkAgree(b.agree);
   if (ag.err) return fail(ag.err);
+  const B = billing(), sk = await B.rlKey('si', B.ipOf(req));
+  if (await B.rlLocked(env, sk)) return fail('가입 시도가 너무 많아요. 잠시 뒤 다시 시도해 주세요.', 429);
+  await B.rlHit(env, sk, 10, 60 * 60e3);
   const ex = await env.DB.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
   if (ex) return fail('이미 가입된 이메일이에요. 로그인해 주세요.', 409);
   const id = rand(8), salt = rand(16);
@@ -152,12 +157,22 @@ async function signup(req, env) {
   await putDoc(env, 'consents', ME, ag.ok, { owner: ME });
   return J({ user: { id, email }, me: ME }, 200, { 'set-cookie': await newSession(env, id) });
 }
+// 로그인 시도 제한: 같은 이메일 5회 실패 → 15분 잠금, 같은 IP 30회 실패 → 15분 잠금
+const LOGIN_MAX_EMAIL = 5, LOGIN_MAX_IP = 30, LOGIN_WIN = 15 * 60e3;
 async function login(req, env) {
   const b = await body(req);
   const email = str(b.email, 120).trim().toLowerCase();
+  const B = billing();
+  const ek = await B.rlKey('le', email), ik = await B.rlKey('li', B.ipOf(req));
+  const wait = Math.max(await B.rlLocked(env, ek), await B.rlLocked(env, ik));
+  if (wait) return fail('로그인 시도가 너무 많아요. ' + wait + '분 뒤 다시 시도해 주세요.', 429);
   const u = await env.DB.prepare('SELECT id,email,pass_hash,salt FROM users WHERE email=?').bind(email).first();
-  if (!u || !same(await hashPw(String(b.password || ''), u.salt), u.pass_hash))
+  if (!u || !same(await hashPw(String(b.password || ''), u.salt), u.pass_hash)) {
+    await B.rlHit(env, ek, LOGIN_MAX_EMAIL, LOGIN_WIN);
+    await B.rlHit(env, ik, LOGIN_MAX_IP, LOGIN_WIN);
     return fail('이메일 또는 비밀번호가 맞지 않아요.', 401);
+  }
+  await delDoc(env, 'ratelimit', ek);
   return J({ user: { id: u.id, email: u.email }, me: 'u_' + u.id }, 200, { 'set-cookie': await newSession(env, u.id) });
 }
 async function logout(req, env) {
@@ -216,6 +231,8 @@ async function state(env, ME) {
   out.ptdocs = {};
   toMap(await rowsIn(env, 'ptdocs', 'player', [ME, ...players]), out.ptdocs);
   toMap(await rowsIn(env, 'ptdocs', 'owner', [ME]), out.ptdocs);
+  // 코치 요금제·아카데미 소속 (코치나 아카데미 회원만)
+  out.billing = await billing().billingState(env, ME, out.profiles[ME]);
   return out;
 }
 
@@ -251,6 +268,7 @@ async function write(env, ME, b) {
     }
     case 'drills': {
       if (id !== ME && id !== 'c_' + ME && id !== 's_' + ME) return deny();
+      if (id === 'c_' + ME && !(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
       if (del) { await delDoc(env, col, id); return J({ ok: true }); }
       await putDoc(env, col, id, { list: cleanDrills(data.list, id === 's_' + ME), updatedAt: Date.now() }, { owner: ME });
       return J({ ok: true });
@@ -265,6 +283,7 @@ async function write(env, ME, b) {
       Object.entries(data.checks || {}).slice(0, 200).forEach(([k, v]) => { if (v) checks[str(k, 120)] = true; });
       await putDoc(env, col, id, {
         playerId: ME, date, space: lspace, checks, memo: str(data.memo, 3000),
+        minutes: Math.max(0, Math.min(600, Math.round(+data.minutes || 0))),
         submitted: !!data.submitted, submittedAt: data.submittedAt || null, updatedAt: Date.now(),
       }, { player: ME });
       return J({ ok: true });
@@ -307,6 +326,7 @@ async function write(env, ME, b) {
       const playerId = str(data.playerId, 60), kind = ['round', 'lesson'].includes(data.kind) ? data.kind : 'log', ref = str(data.ref, 120);
       if (id !== ME + '__' + kind + '__' + ref) return deny();
       if (!(await isActivePlayer(env, ME, playerId))) return fail('연결된 선수에게만 피드백할 수 있어요.', 403);
+      if (!(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
       // 피드백 사진·영상: fb/<선수>/<코치>/ 아래 파일만 받아요
       const pfx = 'fb/' + playerId + '/' + ME + '/';
       const media = (Array.isArray(data.media) ? data.media : []).filter((m) => m && typeof m.key === 'string' && m.key.startsWith(pfx) && !m.key.includes('..') && ['image', 'video'].includes(m.type)).slice(0, 6).map((m) => ({ key: m.key, type: m.type }));
@@ -344,6 +364,7 @@ async function write(env, ME, b) {
         if (data.space !== 'solo') return fail('코치 레슨 기록은 개인 레슨에서만 쓸 수 있어요.', 403);
         playerId = cur ? cur.playerId : str(data.playerId, 60);
         if (!(await isActivePlayer(env, ME, playerId))) return fail('연결된 선수에게만 레슨을 기록할 수 있어요.', 403);
+        if (!(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
         coachId = ME;
       } else {
         playerId = ME;
@@ -396,6 +417,7 @@ async function write(env, ME, b) {
       if (del) { if (cur) await delDoc(env, col, id); return J({ ok: true }); }
       const playerId = str(data.playerId, 60);
       if (!(await isActivePlayer(env, ME, playerId))) return fail('연결된 선수에게만 숙제를 보낼 수 있어요.', 403);
+      if (!(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
       const homework = str(data.homework, 1000).trim();
       if (!homework) return fail('숙제를 한 줄 이상 적어 주세요.');
       await putDoc(env, col, id, {
@@ -420,6 +442,7 @@ async function write(env, ME, b) {
       if (del) { if (cur) await delDoc(env, col, id); return J({ ok: true }); }
       const playerId = cur ? cur.playerId : str(data.playerId, 60);
       if (!(await isActivePlayer(env, ME, playerId))) return fail('연결된 선수에게만 레슨을 잡을 수 있어요.', 403);
+      if (!(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
       if (!isDate(data.date) || !/^\d{2}:\d{2}$/.test(String(data.time || ''))) return fail('날짜와 시간을 확인해 주세요.');
       await putDoc(env, col, id, { coachId: ME, playerId, date: data.date, time: data.time, memo: str(data.memo, 60), status: data.status === 'done' ? 'done' : 'booked', space: data.space === 'solo' ? 'solo' : 'academy', createdAt: (cur && cur.createdAt) || Date.now(), updatedAt: Date.now() }, { coach: ME, player: playerId });
       return J({ ok: true });
@@ -468,6 +491,11 @@ async function write(env, ME, b) {
         await delDoc(env, col, id); return J({ ok: true });
       }
       if (cur.coachId !== ME || data.status !== 'active') return deny();
+      if (cur.status !== 'active' && (await linkSport(env, cur)) === 'golf') {
+        const B = billing();
+        const why = (await B.academyDup(env, ME, cur.playerId)) || (await B.canAddPlayer(env, ME, cur.playerId));
+        if (why) return fail(why, 402);
+      }
       await putDoc(env, col, id, { ...cur, status: 'active', approvedAt: Date.now() }, { coach: cur.coachId, player: cur.playerId });
       return J({ ok: true });
     }
@@ -521,6 +549,12 @@ async function joinCode(env, ME, b) {
   if (!ex && sport === 'pt') { const o = await getDoc(env, 'links', c.coachId + '__' + ME); if (o && (await linkSport(env, o)) === 'pt') ex = o; }
   const who = sport === 'pt' ? '트레이너' : '코치';
   if (ex) return fail(ex.status === 'active' ? '이미 연결된 ' + who + '예요.' : '이미 요청했어요. ' + who + ' 승인을 기다리는 중이에요.', 409);
+  if (sport === 'golf') {
+    const B = billing();
+    const dup = await B.academyDup(env, c.coachId, ME);
+    if (dup) return fail(dup, 409);
+    if ((await B.billingOn(env)) && !(await B.entitlement(env, c.coachId)).sub.ok) return fail('지금은 이 코치와 연결할 수 없어요. 코치에게 문의해 주세요.', 402);
+  }
   await putDoc(env, 'links', id, { coachId: c.coachId, playerId: ME, status: 'pending', sport, createdAt: Date.now() }, { coach: c.coachId, player: ME });
   const p = await getDoc(env, 'profiles', c.coachId);
   return J({ ok: true, coachName: p ? p.name : '' });
@@ -731,6 +765,8 @@ async function deleteAccount(req, env, user) {
     }
   }
   await env.DB.batch([
+    // 내가 대표인 아카데미의 프로 초대 코드도 지워요 (아카데미 자체는 아래 owner 조건으로 지워져요)
+    env.DB.prepare("DELETE FROM docs WHERE col='acodes' AND coach IN (SELECT id FROM docs WHERE col='academies' AND owner=?1)").bind(ME),
     env.DB.prepare("DELETE FROM docs WHERE owner=?1 OR player=?1 OR (coach=?1 AND col IN ('links','codes','feedback','gclass'))").bind(ME),
     env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(user.id),
     env.DB.prepare('DELETE FROM ai_usage WHERE user_id=?').bind(user.id),
@@ -879,6 +915,12 @@ async function ai(env, userId, b) {
   return J({ text });
 }
 
+/* ---------------- 요금제 · 아카데미 (src/billing.js) ---------------- */
+let _billing = null;
+function billing() {
+  return _billing || (_billing = makeBilling({ J, fail, getDoc, putDoc, delDoc, rowsIn, rand, sha, str, fid, linkSport }));
+}
+
 /* ---------------- router ---------------- */
 
 /* ---------------- 푸시 알림 (Web Push, 표준 암호화 aes128gcm + VAPID) ---------------- */
@@ -986,7 +1028,12 @@ async function runReminders(env, when) {
   }
   return { date: t, lessons: list.length, sent };
 }
-export async function scheduledReminders(env) { if (env.DB) return await runReminders(env); }
+export async function scheduledReminders(env) {
+  if (!env.DB) return;
+  const r = await runReminders(env);
+  try { r.subs = await billing().expiryReminders(env, pushTo); } catch (e) { console.error('sub reminders', e); }
+  return r;
+}
 
 /* ---------------- PT 의견 보내기 ---------------- */
 async function ptFeedback(env, ME, b) {
@@ -1038,6 +1085,21 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/admin/space' && m === 'POST') return (await isAdmin(env, user)) ? await adminSpace(env, await body(req)) : fail('관리자만 바꿀 수 있어요.', 403);
     if (path === '/admin/overview' && m === 'GET') return (await isAdmin(env, user)) ? await adminOverview(env) : fail('관리자만 볼 수 있어요.', 403);
     if (path === '/state' && m === 'GET') return J(await state(env, ME));
+    if (path === '/billing/request' && m === 'POST') return await billing().requestPlan(env, ME, await body(req), await getDoc(env, 'profiles', ME));
+    if (path === '/academy' && m === 'GET') return await billing().overview(env, ME, new URL(req.url));
+    if (path === '/academy/create' && m === 'POST') return await billing().create(env, ME, await body(req));
+    if (path === '/academy/join' && m === 'POST') return await billing().join(env, ME, await body(req));
+    if (path === '/academy/manage' && m === 'POST') return await billing().manage(env, ME, await body(req));
+    if (path === '/academy/transfer' && m === 'POST') return await billing().transfer(env, ME, await body(req), sameSpace);
+    if (path.startsWith('/admin/billing') || path === '/admin/verify') {
+      if (!(await isAdmin(env, user))) return fail('관리자만 쓸 수 있어요.', 403);
+      const B = billing();
+      if (path === '/admin/billing' && m === 'GET') return await B.adminBilling(env);
+      if (path === '/admin/billing/sub' && m === 'POST') return await B.adminSub(env, user, await body(req));
+      if (path === '/admin/billing/payment' && m === 'POST') return await B.adminPayment(env, user, await body(req));
+      if (path === '/admin/billing/enforce' && m === 'POST') return await B.adminEnforce(env, user, await body(req));
+      if (path === '/admin/verify' && m === 'POST') return await B.adminVerify(env, user, await body(req));
+    }
     if (path === '/docs' && m === 'POST') return await write(env, ME, await body(req));
     if (path === '/code' && m === 'POST') return await makeCode(env, ME, await body(req));
     if (path === '/join' && m === 'POST') return await joinCode(env, ME, await body(req));

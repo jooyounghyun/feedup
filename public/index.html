@@ -631,6 +631,7 @@ const Store={
     const d=await API.req('/state');
     if(this.inflight>0)return;
     COLS.forEach(c=>{this.data[c]=d[c]||{};});
+    this.billing=d.billing||null;
     this.ready=true;requestRender();
   },
   chain(key,fn){
@@ -972,6 +973,7 @@ function vToday(){
   const addRow='<button class="addrow" data-act="gotodrills"><b>'+(has?'연습 항목 추가·수정':'+ 연습 항목 만들기')+'</b><span>'+(has?'':'필요할 때만')+'</span></button>';
   if(fut){h+=list+'<p class="status"><span class="dot"></span>아직 오지 않은 날이에요. 당일에 체크하고 영상을 올릴 수 있어요.</p>';return h;}
   h+=has?list+swingBox(d)+addRow:swingBox(d)+addRow;
+  h+='<h2>오늘 연습 시간 <small>리포트에 합산돼요</small></h2><div class="addline" style="margin-top:0;align-items:center"><input type="number" inputmode="numeric" min="0" max="600" step="5" data-field="mins" placeholder="0" value="'+(L.minutes?esc(L.minutes):'')+'" style="max-width:120px"><span class="muted">분</span></div>';
   h+='<h2>오늘 연습 메모 <small>연결된 코치가 함께 봐요</small></h2><textarea data-field="memo" placeholder="잘된 점, 어려웠던 점, 컨디션">'+esc(L.memo||'')+'</textarea>';
   h+=fbHtml(fbsFor('log',logId(p,d),p));
   const cs=coachesOf(p);
@@ -1123,7 +1125,25 @@ function compute(p){
   lessons.forEach(l=>fbsFor('lesson',l.id,p).forEach(f=>fbs.push(Object.assign({},f,{type:'레슨',memo:l.content||''}))));
   rounds.forEach(r=>fbsFor('round',r.id,p).forEach(f=>fbs.push(Object.assign({},f,{type:KIND(r)==='match'?'시합':'라운드',memo:r.memo||''}))));
   fbs.sort((a,b)=>a.date.localeCompare(b.date));
-  return{R,daily,pastN:pdays.length,completion,active,perDrill,rounds,rnd,rp,rm,misses,fbs,items:base,goodN,goods,lessons,topics:Object.entries(tc).sort((a,b)=>b[1]-a[1]),hw:{done:hwDone,tot:hwTot}};
+  const minutes=pdays.reduce((a,x)=>a+(+(x.L&&x.L.minutes)||0),0);
+  return{R,daily,pastN:pdays.length,completion,active,minutes,perDrill,rounds,rnd,rp,rm,misses,fbs,items:base,goodN,goods,lessons,topics:Object.entries(tc).sort((a,b)=>b[1]-a[1]),hw:{done:hwDone,tot:hwTot}};
+}
+// 성장 추이: 최근 6주(또는 6개월) 같은 기준으로 다시 계산해요
+function trendRows(p){
+  const keep=S.anchor,out=[];
+  try{for(let i=5;i>=0;i--){
+    if(S.period==='week')S.anchor=addD(monday(keep),-7*i);else{const d=pd(keep);S.anchor=ds(new Date(d.getFullYear(),d.getMonth()-i,1));}
+    const C=compute(p);if(C.R.s>today())continue;
+    out.push({label:S.period==='week'?md(C.R.s):C.R.label,c:C.completion,a:C.active,m:C.minutes,l:C.lessons.length,hw:C.hw.tot?pct(C.hw.done,C.hw.tot):null,f:C.fbs.length});
+  }}finally{S.anchor=keep;}
+  return out;
+}
+function trendHtml(p){
+  const T=trendRows(p);if(T.length<2)return '';
+  const mx=Math.max(1,...T.map(x=>x.a));
+  let h='<h2>성장 추이 <small>최근 '+T.length+(S.period==='week'?'주':'개월')+'</small></h2><div class="card" style="padding:6px 12px;overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:320px"><thead><tr style="color:var(--muted);text-align:right"><th style="text-align:left;font-weight:600;padding:6px 4px">기간</th><th style="font-weight:600">연습일</th><th style="font-weight:600">완료율</th><th style="font-weight:600">시간</th><th style="font-weight:600">레슨</th><th style="font-weight:600">숙제</th><th style="font-weight:600">피드백</th></tr></thead><tbody>';
+  T.forEach(x=>{h+='<tr style="border-top:1px solid var(--line);text-align:right" class="num"><td style="text-align:left;padding:7px 4px">'+esc(x.label)+'</td><td><span style="display:inline-block;height:6px;width:'+Math.round(x.a/mx*36)+'px;background:var(--green);border-radius:3px;margin-right:4px;vertical-align:middle"></span>'+x.a+'</td><td>'+x.c+'%</td><td>'+(x.m?x.m+'분':'–')+'</td><td>'+x.l+'</td><td>'+(x.hw==null?'–':x.hw+'%')+'</td><td>'+x.f+'</td></tr>';});
+  return h+'</tbody></table></div>';
 }
 function reportPlayer(){
   if(S.mode==='parent'){const ks=childrenOf(ME);if(!ks.includes(S.child))S.child=ks[0]||null;return S.child;}
@@ -1151,6 +1171,8 @@ function vReport(){
   h+='<div class="pnav"><button data-act="pmove" data-v="-1" aria-label="이전 기간">'+I.left+'</button><div class="r num">'+R.label+'</div><button data-act="pmove" data-v="1" aria-label="다음 기간">'+I.right+'</button></div>';
   h+='<section class="hero" style="padding-top:4px"><div><div class="bigdate num">'+C.completion+'<span style="font-size:32px">%</span></div><div class="sub muted">평균 연습 완료율</div></div><div class="tally"><span class="n num">'+C.active+'</span><span class="d num">/'+C.pastN+'</span><div class="lab">연습한 날</div></div></section>';
   h+='<div class="card"><div class="bars">'+C.daily.map(x=>'<div class="'+(x.fut?'fut':'')+'" title="'+md(x.d)+' '+x.done+'개"><b style="height:'+Math.round(x.pc*100)+'%"></b></div>').join('')+'</div><div class="barlbl"><span>'+md(R.s)+'</span><span>'+md(R.e)+'</span></div></div>';
+  h+='<div class="kpis"><div class="kpi"><div class="v num">'+(C.minutes||'–')+(C.minutes?'<small>분</small>':'')+'</div><div class="l">연습 시간</div></div><div class="kpi"><div class="v num">'+C.fbs.length+'</div><div class="l">코치 피드백</div></div></div>';
+  h+=trendHtml(p);
   h+='<h2>항목별 달성 <small>체크한 날 수</small></h2><div class="card" style="padding:6px 16px">';
   let lastG=null;
   const multi=new Set(C.perDrill.map(x=>x.group)).size>1;
@@ -1282,7 +1304,8 @@ function inboxItems(){
   return out.sort((a,b)=>b.date.localeCompare(a.date));
 }
 const coachPending=()=>inboxItems().filter(i=>!i.mine).length+requestsFor(ME).length;
-function vInbox(){
+function vInbox(){return subBanner()+vInbox0();}
+function vInbox0(){
   const ps=playersOf(ME),req=requestsFor(ME);
   let h='';
   if(req.length)h+='<div class="fb" style="border-left-color:var(--green);margin-top:6px"><div class="who2" style="color:var(--green)">연결 요청 '+req.length+'건</div><p>선수 탭에서 승인하면 기록이 여기로 들어와요.</p><button class="btn sm" data-act="tab" data-v="players" style="margin-top:10px">요청 보기</button></div>';
@@ -1344,8 +1367,53 @@ function codeCard(){
   const code=myCode();
   return '<h2 style="margin-top:8px">내 초대 코드</h2><div class="card codebox">'+(code?'<div class="code num">'+esc(code)+'</div><p>선수가 내 정보 탭의 코치 연결에 이 코드를 입력하면 연결 요청이 와요.</p><div style="display:flex;gap:8px;justify-content:center;margin-top:14px"><button class="btn sm" data-act="sharecode" style="margin:0">코드 보내기</button><button class="btn ghost sm" data-act="newcode" style="margin:0">새 코드로 바꾸기</button></div>':'<p style="margin:0 0 12px">초대 코드를 만들어 선수에게 알려주면 선수와 연결돼요.</p><button class="btn" data-act="newcode" style="margin:0">초대 코드 만들기</button>')+'</div>';
 }
+/* ---------- 요금제 · 아카데미 (결제는 관리자 확인 후 수동, 앱 안 결제 없음) ---------- */
+const won=n=>Number(n||0).toLocaleString('ko-KR')+'원';
+const SUB_ST={none:'이용 중인 요금제 없음',requested:'신청함 · 관리자 확인 중',scheduled:'시작 예정',active:'이용 중',expiring:'곧 만료',expired:'기간 만료',suspended:'이용 중지'};
+function subLine(b){
+  const v=b.sub||{state:'none'};
+  let t='<div class="prow"><span><b>'+esc(SUB_ST[v.state]||'')+'</b>'+(v.planName?' <span class="muted">'+esc(v.planName)+'</span>':'')+'</span>'+(v.ok?'<span class="num" style="font-weight:700">'+b.used+' / '+v.limit+'명</span>':'<span class="num muted">선수 '+b.used+'명</span>')+'</div>';
+  if(v.start&&v.end&&v.state!=='none'&&v.state!=='requested')t+='<p class="muted" style="font-size:13px;margin:6px 0 0">기간 '+esc(v.start.replace(/-/g,'.'))+' – '+esc(v.end.replace(/-/g,'.'))+(v.daysLeft!=null&&v.daysLeft>=0?' · '+v.daysLeft+'일 남음':'')+'</p>';
+  return t;
+}
+function subBanner(){
+  const b=Store.billing;if(!b||S.mode!=='coach')return '';
+  const v=b.sub||{};
+  if(v.state==='expiring')return '<div class="status" style="margin-top:10px"><span class="dot"></span>요금제가 '+(v.daysLeft?v.daysLeft+'일 뒤':'오늘')+' 끝나요. 내 정보 → 요금제에서 연장을 신청해 주세요.</div>';
+  if(b.enforce&&!v.ok)return '<div class="status" style="margin-top:10px;color:#E0322A"><span class="dot" style="background:#E0322A"></span>'+(b.scope==='academy'?'아카데미 요금제 이용 기간이 아니에요. 대표에게 문의해 주세요.':'요금제 이용 기간이 아니에요. 지난 기록은 볼 수 있고, 새 피드백·숙제·선수 승인은 요금제 신청 후 쓸 수 있어요.')+'</div>';
+  if(v.ok&&b.used>=v.limit)return '<div class="status" style="margin-top:10px"><span class="dot"></span>요금제 선수 인원('+v.limit+'명)이 다 찼어요. 새 선수를 승인하려면 더 큰 요금제가 필요해요.</div>';
+  return '';
+}
+function subCard(){
+  const b=Store.billing;if(!b)return '';
+  let h='<h2>요금제 <small>'+(b.scope==='academy'?'아카데미 요금제로 이용 중':'개인 코치')+'</small></h2><div class="card">'+subLine(b);
+  const v=b.sub||{};
+  if(b.scope==='academy'){
+    h+='<p class="muted" style="font-size:13px;margin:8px 0 0">'+esc(b.academy?b.academy.name:'')+' 아카데미 전체 선수 수로 계산해요. 요금제 신청·변경은 아카데미 대표가 해요.</p></div>';
+    return h;
+  }
+  if(v.requested){const rp=(b.plans||[]).find(x=>x.id===v.requested.plan);h+='<p style="margin:10px 0 0;font-size:14px">신청한 요금제: <b>'+esc(rp?rp.name:'')+'</b> ('+won(rp&&rp.price)+')<br><span class="muted" style="font-size:13px">관리자가 확인한 뒤 입금 안내를 드리고, 입금이 확인되면 이용이 시작돼요.</span></p><button class="btn ghost sm" data-act="plancancel" style="margin-top:10px">신청 취소</button>';}
+  const plans=(b.plans||[]).filter(x=>x.kind==='coach');
+  h+='<div style="margin-top:12px">'+plans.map(x=>'<div class="prow"><span><b>'+esc(x.name.replace('개인 코치 · ',''))+'</b><br><span class="num" style="font-size:15px">'+won(x.price)+'</span><span class="muted" style="font-size:12.5px"> / '+(x.months===12?'1년':'1개월')+'</span></span><button class="rbtn" data-act="planreq" data-v="'+x.id+'"'+(v.requested&&v.requested.plan===x.id?' disabled':'')+'>'+(v.ok&&v.plan===x.id?'연장 신청':'신청')+'</button></div>').join('')+'</div>';
+  h+='<p class="muted" style="font-size:12.5px;margin:10px 0 0">앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드려요. 아카데미(프로 여러 명)는 아래 아카데미에서 만들어 주세요.</p></div>';
+  return h;
+}
+function academyCard(){
+  const b=Store.billing,a=b&&b.academy;
+  let h='<h2>아카데미 <small>소속 프로 최대 4명</small></h2><div class="card">';
+  if(!a){
+    h+='<p class="muted" style="margin:0 0 8px;font-size:14px">여러 프로가 함께 가르치는 아카데미라면 대표가 아카데미를 만들고, 프로는 대표에게 받은 아카데미 코드를 입력하세요.</p>';
+    h+='<div class="addline" style="margin-top:0"><input type="text" data-field="acname" placeholder="아카데미 이름" value="'+esc(S.drafts.acname||'')+'" maxlength="40"><button class="btn sm" data-act="accreate">만들기</button></div>';
+    h+='<div class="addline"><input type="text" data-field="acjoin" placeholder="아카데미 코드 7자리" value="'+esc(S.drafts.acjoin||'')+'" autocapitalize="characters" maxlength="9"><button class="btn sm" data-act="acjoin">가입 요청</button></div>';
+  }else{
+    h+='<div class="prow"><span><b>'+esc(a.name)+'</b> <span class="badge log">'+(a.owner?'대표':'소속 프로')+'</span>'+(a.status!=='active'?' <span class="badge wait">승인 대기</span>':'')+'</span>'+(a.owner?'':'<button class="rbtn del" data-act="acleave">'+(a.status==='active'?'나가기':'요청 취소')+'</button>')+'</div>';
+    if(a.owner)h+='<a class="btn" href="/academy" style="text-decoration:none">아카데미 관리 열기</a><p class="muted" style="font-size:12.5px;margin:8px 0 0">프로 초대·승인, 선수 담당 변경, 전체 선수 현황과 성장 리포트, 아카데미 요금제를 관리해요.</p>';
+    else h+='<p class="muted" style="font-size:12.5px;margin:8px 0 0">내 선수 기록은 나만 보고, 대표는 아카데미 전체 현황(숫자)만 봐요.</p>';
+  }
+  return h+'</div>';
+}
 function vPlayers(){
-  let h=codeCard();
+  let h=subBanner()+codeCard();
   const req=requestsFor(ME);
   if(req.length)h+='<h2>연결 요청 <small>'+req.length+'건</small></h2><div class="card" style="padding:4px 16px">'+req.map(l=>'<div class="prow"><span>'+esc(pName(l.playerId))+'</span><span style="display:flex;gap:6px"><button class="rbtn del" data-act="unlink" data-v="'+esc(l.id)+'">거절</button><button class="rbtn" data-act="approve" data-v="'+esc(l.id)+'" style="background:var(--ink);color:var(--on-ink);border-color:var(--ink)">승인</button></span></div>').join('')+'</div>';
   const ps=links().filter(l=>l.coachId===ME&&l.status==='active'&&prof(l.playerId));
@@ -1830,6 +1898,7 @@ function vMe(){
   if(coachEnabled())h+='<p style="margin:0 0 4px">코치 기능을 쓰고 있어요. 위쪽의 모드 버튼으로 바꿀 수 있어요.</p>'+(S.mode!=='coach'?'<button class="btn" data-act="mode" data-v="coach">코치 모드로 가기</button>':'<button class="btn ghost" data-act="mode" data-v="player">선수 모드로 가기</button>');
   else h+='<p style="margin:0">다른 선수를 가르치고 있다면 코치 기능을 켜세요. 초대 코드가 만들어지고, 연결된 선수의 기록을 받아 피드백할 수 있어요.</p><button class="btn" data-act="startcoach">코치 시작하기</button>';
   h+='</div>';
+  if(coachEnabled())h+=subCard()+academyCard();
   const me2=prof(ME),pcode=me2.pcode&&Store.data.pcodes[me2.pcode]?me2.pcode:null,pl=parentsOf(ME);
   h+='<h2>학부모 연결 <span class="prem">프리미엄</span></h2><div class="card"><p style="margin:0 0 10px" class="muted">학부모가 내 연습, 레슨, 라운드, 피드백을 볼 수 있어요. 학부모는 보기만 할 수 있어요.</p>'+
     (pcode?'<div class="codebox" style="padding:6px 0 0"><div class="code num">'+esc(pcode)+'</div><p>학부모가 가입 후 내 정보의 "자녀 기록 보기"에 이 코드를 입력하면 연결돼요.</p></div><button class="btn ghost" data-act="newpcode">새 코드로 바꾸기</button>':'<button class="btn" data-act="newpcode" style="margin:0">학부모 초대 코드 만들기</button>')+
@@ -2045,6 +2114,14 @@ document.addEventListener('click',async e=>{
       const msg=l.status==='pending'?(l.coachId===ME?other+'의 요청을 거절할까요?':'연결 요청을 취소할까요?'):other+'와 연결을 해제할까요? 지금까지 주고받은 피드백은 남아 있어요.';
       ask(msg,l.status==='pending'?'확인':'해제',()=>{Store.del('links',v);render();},true);break;}
     case'join':await join();break;
+    case'planreq':{const pl=((Store.billing||{}).plans||[]).find(x=>x.id===v);if(!pl)break;
+      ask(pl.name+' ('+won(pl.price)+')을 신청할까요? 관리자가 확인한 뒤 입금 안내를 드려요. 지금 결제되지 않아요.','신청',async()=>{try{await API.req('/billing/request',{method:'POST',body:{plan:v}});await Store.load();toast('신청했어요. 관리자 확인 후 안내드릴게요.');}catch(err){toast(err.message);}render();});break;}
+    case'plancancel':try{await API.req('/billing/request',{method:'POST',body:{cancel:true,plan:((Store.billing||{}).sub||{}).requested?Store.billing.sub.requested.plan:''}});await Store.load();toast('신청을 취소했어요.');}catch(err){toast(err.message);}render();break;
+    case'accreate':{const n=(S.drafts.acname||'').trim();if(!n){toast('아카데미 이름을 적어 주세요.');break;}
+      ask('"'+n+'" 아카데미를 만들까요? 내가 대표가 되고, 프로를 최대 4명까지 초대할 수 있어요.','만들기',async()=>{try{await API.req('/academy/create',{method:'POST',body:{name:n}});delete S.drafts.acname;await Store.load();toast('아카데미를 만들었어요. 아카데미 관리에서 프로 초대 코드를 보낼 수 있어요.');}catch(err){toast(err.message);}render();});break;}
+    case'acjoin':{const c=(S.drafts.acjoin||'').trim().toUpperCase().replace(/\s/g,'');if(!c){toast('아카데미 코드를 입력하세요.');break;}
+      try{const j=await API.req('/academy/join',{method:'POST',body:{code:c}});delete S.drafts.acjoin;await Store.load();toast((j.name||'아카데미')+'에 가입을 요청했어요. 대표가 승인하면 소속돼요.');}catch(err){toast(err.message);}render();break;}
+    case'acleave':ask('아카데미에서 나갈까요? 내 선수 연결은 그대로 남아요.','나가기',async()=>{try{await API.req('/academy/manage',{method:'POST',body:{action:'leave'}});await Store.load();toast('아카데미에서 나왔어요.');}catch(err){toast(err.message);}render();},true);break;
     case'share':await Store.update('profiles',ME,{share:!prof(ME).share});render();break;
     case'savename':{const n=(S.drafts.myname||'').trim();if(!n){toast('이름을 입력하세요.');break;}await Store.update('profiles',ME,{name:n});delete S.drafts.myname;toast('이름을 바꿨어요.');render();break;}
     case'adddrill':S.dd[w].push({id:'d'+uid(),name:'',target:''});render();break;
@@ -2058,6 +2135,7 @@ document.addEventListener('input',e=>{
   const el=e.target,f=el.dataset&&el.dataset.field;if(!f)return;
   const v=el.value;
   if(f==='memo')updateLog(ME,S.date,{memo:v},700);
+  if(f==='mins')updateLog(ME,S.date,{minutes:Math.max(0,Math.min(600,Math.round(+v||0)))},700);
   else if(f==='gc-memo'){if(S.gc)S.gc.memo=v;}
   else if((f==='gc-date'||f==='gc-time')&&S.gc){if(v)S.gc[f.slice(3)]=v;}
   else if(f==='r-course')S.round.course=v;

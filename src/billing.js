@@ -1,0 +1,517 @@
+// FeedUp 요금제 · 아카데미 · 로그인 제한 (src/api.js 에서 불러 써요)
+// 데이터는 모두 기존 docs 표에 새 컬렉션으로 저장해요. 표 구조(스키마) 변경은 없어요.
+//   subs/<c_코치ID | a_아카데미ID>  구독 (요금제, 시작일, 만료일, 신청 내역)
+//   payments/<id>                    관리자가 직접 기록한 실제 입금 (예상 매출과 구분)
+//   academies/<아카데미ID>           아카데미 (대표, 이름)
+//   amember/<회원ID>                 아카데미 소속 (대표·프로, 승인 상태). 한 사람은 한 아카데미에만
+//   acodes/<코드>                    프로 초대 코드
+//   sys/billing                      유료 운영 스위치 (enforce). 기본 꺼짐 = 기존과 똑같이 동작
+//   ratelimit/<키>                   로그인·가입 시도 제한
+//   verify/<회원ID>                  관리자 이메일 확인 표시 (메일 발송 서비스 연결 전 임시)
+
+/* ---------------- 확정 요금제 (이외 요금은 대표 결정 전까지 추가 금지) ---------------- */
+export const PLANS = {
+  c20m: { id: 'c20m', kind: 'coach', name: '개인 코치 · 선수 20명 · 월간', players: 20, months: 1, price: 50000 },
+  c20y: { id: 'c20y', kind: 'coach', name: '개인 코치 · 선수 20명 · 연간', players: 20, months: 12, price: 400000 },
+  c40m: { id: 'c40m', kind: 'coach', name: '개인 코치 · 선수 40명 · 월간', players: 40, months: 1, price: 70000 },
+  a20m: { id: 'a20m', kind: 'academy', name: '아카데미 · 선수 20명 · 월간', players: 20, pros: 4, months: 1, price: 100000 },
+  a20y: { id: 'a20y', kind: 'academy', name: '아카데미 · 선수 20명 · 연간', players: 20, pros: 4, months: 12, price: 900000 },
+  a40m: { id: 'a40m', kind: 'academy', name: '아카데미 · 선수 40명 · 월간', players: 40, pros: 4, months: 1, price: 120000 },
+  a40y: { id: 'a40y', kind: 'academy', name: '아카데미 · 선수 40명 · 연간', players: 40, pros: 4, months: 12, price: 1000000 },
+};
+export const ACADEMY_MAX_PROS = 4;
+const EXPIRING_DAYS = 7;
+
+export const kstDay = (t) => new Date((t == null ? Date.now() : t) + 9 * 3600e3).toISOString().slice(0, 10);
+const dms = (d) => Date.parse(d + 'T00:00:00Z');
+export const dayDiff = (a, b) => Math.round((dms(b) - dms(a)) / 864e5);
+export const addDays = (d, n) => new Date(dms(d) + n * 864e5).toISOString().slice(0, 10);
+// 시작일 + n개월 - 1일 (1/15 시작 1개월 → 2/14). 다음 달에 같은 날이 없으면 그 달 말일 (1/31 → 2/28)
+export function planEnd(start, months) {
+  const [y, m, d] = start.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1 + months, d));
+  if (t.getUTCDate() !== d) return new Date(Date.UTC(y, m + months, 0)).toISOString().slice(0, 10);
+  return addDays(t.toISOString().slice(0, 10), -1);
+}
+const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(dms(d));
+export const monthly = (plan) => (plan ? Math.round(plan.price / plan.months) : 0);
+
+// 구독 상태 계산: none(없음) requested(신청함) scheduled(시작 전) active expiring(7일 이내 만료) expired suspended
+export function subView(sub, today) {
+  today = today || kstDay();
+  if (!sub) return { state: 'none', ok: false, limit: 0, requested: null };
+  const plan = PLANS[sub.plan] || null;
+  const v = {
+    plan: sub.plan || null, planName: plan ? plan.name : null, kind: plan ? plan.kind : null,
+    start: sub.start || null, end: sub.end || null, requested: sub.requested || null,
+    limit: plan ? plan.players : 0, maxPros: plan && plan.pros ? plan.pros : 0,
+    price: plan ? plan.price : 0, months: plan ? plan.months : 0, monthly: monthly(plan),
+  };
+  if (sub.status === 'suspended') v.state = 'suspended';
+  else if (sub.status !== 'active' || !plan || !isDate(sub.end) || !isDate(sub.start)) v.state = sub.requested ? 'requested' : 'none';
+  else if (sub.start > today) v.state = 'scheduled';
+  else if (sub.end < today) v.state = 'expired';
+  else v.state = dayDiff(today, sub.end) <= EXPIRING_DAYS ? 'expiring' : 'active';
+  if (v.end && ['active', 'expiring', 'expired', 'scheduled'].includes(v.state)) v.daysLeft = dayDiff(today, v.end);
+  v.ok = v.state === 'active' || v.state === 'expiring';
+  if (!v.ok) v.limit = 0;
+  return v;
+}
+
+/* ---------------- 공통 ---------------- */
+export function makeBilling(h) {
+  const { J, fail, getDoc, putDoc, delDoc, rowsIn, rand, sha, str, fid, linkSport } = h;
+  const parse = (r) => JSON.parse(r.data);
+
+  async function billingOn(env) { const s = await getDoc(env, 'sys', 'billing'); return !!(s && s.enforce); }
+
+  /* ----- 아카데미 소속 ----- */
+  async function memberOf(env, uid) {
+    const m = await getDoc(env, 'amember', uid);
+    if (!m || !m.academyId) return null;
+    const a = await getDoc(env, 'academies', m.academyId);
+    if (!a) return null;
+    const owner = a.ownerId === uid;
+    // 대표는 직접 레슨할 때(pro: true)만 소속 프로 4명에 포함돼요
+    return { id: m.academyId, academy: a, member: m, owner, active: m.status === 'active', pro: m.status === 'active' && (!owner || m.pro !== false) };
+  }
+  async function membersOf(env, academyId) {
+    return (await rowsIn(env, 'amember', 'coach', [academyId])).map((r) => ({ id: r.id, ...parse(r) })).filter((m) => m.academyId === academyId);
+  }
+  async function prosOf(env, academyId, a) {
+    a = a || (await getDoc(env, 'academies', academyId));
+    return (await membersOf(env, academyId)).filter((m) => m.status === 'active' && (m.id !== (a && a.ownerId) || m.pro !== false)).map((m) => m.id);
+  }
+  // 코치 한 명의 골프 선수 연결 (status 상관없이)
+  async function golfLinksOf(env, coaches) {
+    const rows = await rowsIn(env, 'links', 'coach', coaches);
+    const out = [];
+    for (const r of rows) {
+      const l = parse(r);
+      if (r.id.endsWith('__pt')) continue;
+      if ((await linkSport(env, l)) !== 'golf') continue;
+      out.push({ id: r.id, ...l });
+    }
+    return out;
+  }
+  // 이용 범위: 아카데미 소속 프로면 아카데미 구독, 아니면 개인 코치 구독
+  async function entitlement(env, coachId) {
+    const am = await memberOf(env, coachId);
+    if (am && am.pro) {
+      const sub = subView(await getDoc(env, 'subs', 'a_' + am.id));
+      return { scope: 'academy', academyId: am.id, academyName: am.academy.name, owner: am.owner, sub, subject: 'a_' + am.id };
+    }
+    return { scope: 'coach', sub: subView(await getDoc(env, 'subs', 'c_' + coachId)), subject: 'c_' + coachId, owner: !!(am && am.owner), academyId: am ? am.id : null, academyName: am ? am.academy.name : null, pendingAcademy: !!(am && !am.active) };
+  }
+  // 인원 계산에 들어가는 선수 (아카데미는 전체 프로 합산, 같은 선수는 한 번만)
+  async function scopePlayers(env, ent, coachId) {
+    const coaches = ent.scope === 'academy' ? await prosOf(env, ent.academyId) : [coachId];
+    const set = new Set();
+    (await golfLinksOf(env, coaches)).forEach((l) => { if (l.status === 'active') set.add(l.playerId); });
+    return set;
+  }
+  // 새 선수 승인 전 검사. 문제가 없으면 null
+  async function canAddPlayer(env, coachId, playerId) {
+    const ent = await entitlement(env, coachId);
+    if (!ent.sub.ok) {
+      if (await billingOn(env)) return ent.scope === 'academy' ? '아카데미 요금제 이용 기간이 아니에요. 아카데미 대표에게 문의해 주세요.' : '요금제 이용 기간이 아니에요. 내 정보 → 요금제에서 신청해 주세요.';
+      return null; // 유료 운영 전: 기존과 똑같이 제한 없음
+    }
+    const set = await scopePlayers(env, ent, coachId);
+    if (set.has(playerId)) return null;
+    if (set.size >= ent.sub.limit) return (ent.scope === 'academy' ? '아카데미' : '요금제') + ' 선수 인원(' + ent.sub.limit + '명)이 다 찼어요. 더 큰 요금제로 바꾸거나 연결을 정리해 주세요.';
+    return null;
+  }
+  // 코치가 쓰는 기록(피드백·숙제·일정·코치 레슨·코치 항목): 유료 운영 중에는 구독이 있어야 해요
+  async function coachWriteOk(env, coachId) {
+    if (!(await billingOn(env))) return true;
+    return (await entitlement(env, coachId)).sub.ok;
+  }
+  const PAY_MSG = '요금제 이용 기간이 끝나서 새 기록을 쓸 수 없어요. 지난 기록은 계속 볼 수 있어요. (내 정보 → 요금제)';
+  // 같은 아카데미의 다른 프로에게 이미 등록·요청된 선수인지
+  async function academyDup(env, coachId, playerId) {
+    const am = await memberOf(env, coachId);
+    if (!am || !am.pro) return null;
+    const pros = (await prosOf(env, am.id, am.academy)).filter((x) => x !== coachId);
+    if (!pros.length) return null;
+    const dup = (await golfLinksOf(env, pros)).find((l) => l.playerId === playerId);
+    return dup ? '이미 같은 아카데미(' + am.academy.name + ')의 다른 프로에게 등록된 선수예요. 담당 변경은 아카데미 대표가 할 수 있어요.' : null;
+  }
+
+  /* ----- 코치 화면용 요금제 정보 (state 에 같이 보내요) ----- */
+  async function billingState(env, ME, prof) {
+    const am = await memberOf(env, ME);
+    const isCoach = !!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)));
+    if (!isCoach && !am) return null;
+    const ent = await entitlement(env, ME);
+    const used = (await scopePlayers(env, ent, ME)).size;
+    const out = { enforce: await billingOn(env), scope: ent.scope, sub: ent.sub, used, plans: Object.values(PLANS) };
+    if (am) out.academy = { id: am.id, name: am.academy.name, owner: am.owner, status: am.member.status, pro: am.pro };
+    return out;
+  }
+
+  /* ----- 코치·대표: 요금제 신청 (결제 없이 관리자 승인) ----- */
+  async function requestPlan(env, ME, b, prof) {
+    const plan = PLANS[b.plan];
+    if (!plan) return fail('요금제를 골라 주세요.');
+    let subject;
+    if (plan.kind === 'academy') {
+      const am = await memberOf(env, ME);
+      if (!am || !am.owner) return fail('아카데미 요금제는 아카데미 대표만 신청할 수 있어요.', 403);
+      subject = 'a_' + am.id;
+    } else {
+      const am = await memberOf(env, ME);
+      if (am && am.pro) return fail('아카데미 소속 프로는 아카데미 요금제로 이용해요. 대표에게 문의해 주세요.', 409);
+      if (!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)))) return fail('코치 기능을 먼저 켜 주세요.', 403);
+      subject = 'c_' + ME;
+    }
+    const cur = (await getDoc(env, 'subs', subject)) || { subject, status: 'none', history: [] };
+    if (b.cancel) cur.requested = null;
+    else cur.requested = { plan: plan.id, at: Date.now(), by: ME };
+    cur.updatedAt = Date.now();
+    await putDoc(env, 'subs', subject, cur, subject.startsWith('c_') ? { owner: ME } : { coach: subject.slice(2) });
+    return J({ ok: true, sub: subView(cur) });
+  }
+
+  /* ----- 아카데미 ----- */
+  async function newCode(env) {
+    const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code;
+    for (let t = 0; t < 10; t++) {
+      const u = new Uint8Array(7); crypto.getRandomValues(u);
+      code = [...u].map((x) => A[x % A.length]).join('');
+      if (!(await getDoc(env, 'acodes', code)) && !(await getDoc(env, 'codes', code)) && !(await getDoc(env, 'pcodes', code))) break;
+    }
+    return code;
+  }
+  async function academyCode(env, academyId) {
+    await env.DB.prepare("DELETE FROM docs WHERE col='acodes' AND coach=?").bind(academyId).run();
+    const code = await newCode(env);
+    await putDoc(env, 'acodes', code, { academyId, createdAt: Date.now() }, { coach: academyId });
+    const a = await getDoc(env, 'academies', academyId);
+    await putDoc(env, 'academies', academyId, { ...a, code }, { owner: a.ownerId, coach: academyId });
+    return code;
+  }
+  async function create(env, ME, b) {
+    const name = str(b.name, 40).trim();
+    if (!name) return fail('아카데미 이름을 적어 주세요.');
+    if (await getDoc(env, 'amember', ME)) return fail('이미 아카데미에 소속돼 있어요. 한 계정은 아카데미 하나에만 속할 수 있어요.', 409);
+    const id = 'a' + rand(6);
+    await putDoc(env, 'academies', id, { ownerId: ME, name, createdAt: Date.now() }, { owner: ME, coach: id });
+    await putDoc(env, 'amember', ME, { academyId: id, role: 'owner', status: 'active', pro: true, at: Date.now() }, { owner: ME, coach: id });
+    const code = await academyCode(env, id);
+    return J({ ok: true, id, code });
+  }
+  async function join(env, ME, b) {
+    const code = str(b.code, 10).toUpperCase().replace(/\s/g, '');
+    const c = code && (await getDoc(env, 'acodes', code));
+    if (!c) return fail('아카데미 초대 코드를 찾지 못했어요. 다시 확인해 주세요.', 404);
+    const cur = await getDoc(env, 'amember', ME);
+    if (cur) return fail(cur.academyId === c.academyId ? (cur.status === 'active' ? '이미 이 아카데미 소속이에요.' : '이미 요청했어요. 대표 승인을 기다리는 중이에요.') : '이미 다른 아카데미에 소속돼 있어요. 먼저 나간 뒤 다시 시도해 주세요.', 409);
+    const a = await getDoc(env, 'academies', c.academyId);
+    if (!a) return fail('아카데미를 찾지 못했어요.', 404);
+    await putDoc(env, 'amember', ME, { academyId: c.academyId, role: 'pro', status: 'pending', at: Date.now() }, { owner: ME, coach: c.academyId });
+    return J({ ok: true, name: a.name });
+  }
+  async function ownerOnly(env, ME) {
+    const am = await memberOf(env, ME);
+    return am && am.owner ? am : null;
+  }
+  async function manage(env, ME, b) {
+    const am = await ownerOnly(env, ME);
+    const act = b.action;
+    if (act === 'leave') {
+      const me = await memberOf(env, ME);
+      if (!me) return J({ ok: true });
+      if (me.owner) return fail('대표는 나갈 수 없어요. 아카데미를 없애려면 다른 프로를 모두 내보낸 뒤 "아카데미 닫기"를 눌러 주세요.', 409);
+      await delDoc(env, 'amember', ME); return J({ ok: true });
+    }
+    if (!am) return fail('아카데미 대표만 할 수 있어요.', 403);
+    const id = am.id;
+    if (act === 'code') return J({ code: await academyCode(env, id) });
+    if (act === 'rename') {
+      const name = str(b.name, 40).trim(); if (!name) return fail('이름을 적어 주세요.');
+      await putDoc(env, 'academies', id, { ...am.academy, name }, { owner: ME, coach: id }); return J({ ok: true });
+    }
+    if (act === 'ownerpro') {
+      const on = !!b.on;
+      if (on && (await prosOf(env, id, am.academy)).filter((x) => x !== ME).length >= ACADEMY_MAX_PROS) return fail('소속 프로가 이미 ' + ACADEMY_MAX_PROS + '명이에요.', 409);
+      await putDoc(env, 'amember', ME, { ...am.member, pro: on }, { owner: ME, coach: id }); return J({ ok: true });
+    }
+    if (act === 'close') {
+      const ms = await membersOf(env, id);
+      if (ms.some((m) => m.id !== ME)) return fail('다른 프로(승인 대기 포함)가 남아 있어요. 먼저 내보내 주세요.', 409);
+      await env.DB.prepare("DELETE FROM docs WHERE col IN ('acodes','amember') AND coach=?").bind(id).run();
+      await delDoc(env, 'academies', id);
+      return J({ ok: true });
+    }
+    const target = str(b.id, 60);
+    const m = await getDoc(env, 'amember', target);
+    if (!m || m.academyId !== id || target === ME) return fail('소속 프로를 찾지 못했어요.', 404);
+    if (act === 'approve') {
+      if (m.status === 'active') return J({ ok: true });
+      if ((await prosOf(env, id, am.academy)).length >= ACADEMY_MAX_PROS) return fail('소속 프로는 아카데미당 최대 ' + ACADEMY_MAX_PROS + '명이에요.', 409);
+      // 구독 중이면 들어올 프로의 선수까지 더해도 인원 안인지 확인 (같은 선수는 한 번만)
+      const sub = subView(await getDoc(env, 'subs', 'a_' + id));
+      if (sub.ok) {
+        const pros = await prosOf(env, id, am.academy);
+        const set = new Set();
+        (await golfLinksOf(env, [...pros, target])).forEach((l) => { if (l.status === 'active') set.add(l.playerId); });
+        if (set.size > sub.limit) return fail('이 프로의 선수까지 더하면 아카데미 인원(' + sub.limit + '명)을 넘어요. 요금제를 바꾸거나 선수 연결을 정리해 주세요.', 409);
+      }
+      await putDoc(env, 'amember', target, { ...m, status: 'active', approvedAt: Date.now() }, { owner: target, coach: id });
+      return J({ ok: true });
+    }
+    if (act === 'remove') { await delDoc(env, 'amember', target); return J({ ok: true }); }
+    return fail('지원하지 않는 작업이에요.');
+  }
+  // 프로 간 담당 변경: 기존 연결을 새 프로로 옮겨요. 지난 피드백·숙제는 쓴 프로 이름으로 그대로 남아요.
+  async function transfer(env, ME, b, sameSpace) {
+    const am = await ownerOnly(env, ME);
+    if (!am) return fail('아카데미 대표만 담당을 바꿀 수 있어요.', 403);
+    const player = str(b.player, 60), from = str(b.from, 60), to = str(b.to, 60);
+    const pros = await prosOf(env, am.id, am.academy);
+    if (!pros.includes(from) || !pros.includes(to) || from === to) return fail('소속 프로를 확인해 주세요.', 400);
+    const old = await getDoc(env, 'links', from + '__' + player);
+    if (!old || old.status !== 'active' || (await linkSport(env, old)) !== 'golf') return fail('이 프로가 담당하는 선수가 아니에요.', 404);
+    const ex = await getDoc(env, 'links', to + '__' + player);
+    if (ex) return fail('이미 그 프로와 연결된 선수예요.', 409);
+    const diff = await sameSpace(env, player, to);
+    if (diff) return fail('선수와 프로의 사용 방식(아카데미/개인)이 달라 옮길 수 없어요. 관리자에게 문의해 주세요.', 409);
+    await putDoc(env, 'links', to + '__' + player, { coachId: to, playerId: player, status: 'active', sport: 'golf', createdAt: Date.now(), approvedAt: Date.now(), transferredFrom: from, transferredBy: ME }, { coach: to, player });
+    await delDoc(env, 'links', from + '__' + player);
+    return J({ ok: true });
+  }
+
+  /* ----- 대표 통합 조회 + 아카데미 성장 리포트 (개인 메모·사진은 보내지 않고 숫자만) ----- */
+  const hwLines = (t) => String(t || '').split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 10);
+  function playerStats(pid, data, from, to, today) {
+    const end = to < today ? to : today;
+    const logs = {};
+    data.logs.filter((l) => l.playerId === pid).forEach((l) => {
+      const d = logs[l.date] || (logs[l.date] = { checks: {}, minutes: 0 });
+      Object.keys(l.checks || {}).forEach((k) => { if (l.checks[k]) d.checks[k] = true; });
+      d.minutes += +l.minutes || 0;
+    });
+    let days = 0, minutes = 0;
+    Object.entries(logs).forEach(([d, x]) => { if (d >= from && d <= end) { if (Object.keys(x.checks).length) days++; minutes += x.minutes; } });
+    const src = data.lessons.concat(data.homework).filter((l) => l.playerId === pid && hwLines(l.homework).length);
+    let hwTot = 0, hwDone = 0;
+    for (let d = from; d <= end; d = addDays(d, 1)) {
+      let best = null;
+      src.forEach((l) => { if (l.date > d) return; if (!best || best.date < l.date || (best.date === l.date && (best.createdAt || 0) < (l.createdAt || 0))) best = l; });
+      if (!best || addDays(best.date, 6) < d) continue;
+      const n = hwLines(best.homework).length, ch = (logs[d] || { checks: {} }).checks;
+      hwTot += n;
+      for (let i = 0; i < n; i++) if (ch['hw:' + best._id + ':' + i]) hwDone++;
+    }
+    const inR = (x) => x >= from && x <= to;
+    const lessons = data.lessons.filter((l) => l.playerId === pid && inR(l.date)).length;
+    const feedback = data.feedback.filter((f) => f.playerId === pid && inR(kstDay(f.at))).length;
+    const rounds = data.rounds.filter((r) => r.playerId === pid && inR(r.date)).length;
+    return { days, minutes, lessons, feedback, rounds, hwDone, hwTot, hwRate: hwTot ? Math.round(hwDone / hwTot * 100) : null };
+  }
+  async function overview(env, ME, url) {
+    const am = await memberOf(env, ME);
+    if (!am) return J({ academy: null });
+    const a = am.academy;
+    const base = { academy: { id: am.id, name: a.name, owner: am.owner, status: am.member.status, pro: am.pro } };
+    const ownerP = await getDoc(env, 'profiles', a.ownerId);
+    base.academy.ownerName = ownerP ? ownerP.name : '';
+    if (!am.owner) return J(base); // 프로는 소속 정보만. 다른 프로의 선수는 볼 수 없어요
+    const members = await membersOf(env, am.id);
+    const pros = await prosOf(env, am.id, a);
+    const links = (await golfLinksOf(env, pros)).filter((l) => l.status === 'active');
+    const playerIds = [...new Set(links.map((l) => l.playerId))];
+    const profs = {};
+    (await rowsIn(env, 'profiles', 'id', [...members.map((m) => m.id), ...playerIds])).forEach((r) => { profs[r.id] = parse(r); });
+    const weeks = Math.max(1, Math.min(12, +(url.searchParams.get('weeks') || 8)));
+    const today = kstDay();
+    const mon = addDays(today, -((new Date(dms(today)).getUTCDay() + 6) % 7));
+    const from = addDays(mon, -7 * (weeks - 1));
+    const rows = async (col) => (await rowsIn(env, col, 'player', playerIds)).map((r) => ({ _id: r.id, ...parse(r) }));
+    const data = { logs: await rows('logs'), lessons: await rows('lessons'), homework: await rows('homework'), feedback: (await rows('feedback')).filter((f) => pros.includes(f.coachId)), rounds: await rows('rounds') };
+    const last = {};
+    ['logs', 'lessons', 'rounds'].forEach((c) => data[c].forEach((x) => { last[x.playerId] = Math.max(last[x.playerId] || 0, x.updatedAt || x.createdAt || 0); }));
+    const p4 = addDays(today, -27);
+    const players = playerIds.map((pid) => ({
+      id: pid, name: (profs[pid] && profs[pid].name) || '(이름 없음)', pros: links.filter((l) => l.playerId === pid).map((l) => l.coachId),
+      last: last[pid] || null, stats: playerStats(pid, data, p4, today, today),
+    }));
+    const trend = [];
+    for (let w = 0; w < weeks; w++) {
+      const s = addDays(from, 7 * w), e = addDays(s, 6);
+      if (s > today) break;
+      const t = { week: s, days: 0, minutes: 0, lessons: 0, feedback: 0, hwDone: 0, hwTot: 0, active: 0 };
+      playerIds.forEach((pid) => { const x = playerStats(pid, data, s, e, today); t.days += x.days; t.minutes += x.minutes; t.lessons += x.lessons; t.feedback += x.feedback; t.hwDone += x.hwDone; t.hwTot += x.hwTot; if (x.days) t.active++; });
+      t.hwRate = t.hwTot ? Math.round(t.hwDone / t.hwTot * 100) : null;
+      trend.push(t);
+    }
+    const sub = subView(await getDoc(env, 'subs', 'a_' + am.id));
+    return J({
+      ...base, code: a.code || null, sub, maxPros: ACADEMY_MAX_PROS, enforce: await billingOn(env),
+      plans: Object.values(PLANS).filter((p) => p.kind === 'academy'),
+      members: members.map((m) => ({ id: m.id, name: (profs[m.id] && profs[m.id].name) || '(이름 없음)', status: m.status, owner: m.id === a.ownerId, pro: pros.includes(m.id), players: links.filter((l) => l.coachId === m.id).length })),
+      players, totalPlayers: playerIds.length, trend, range: { from: p4, to: today },
+    });
+  }
+
+  /* ----- 로그인·가입 시도 제한 (docs 의 ratelimit 컬렉션) ----- */
+  async function rlLocked(env, key) {
+    const d = await getDoc(env, 'ratelimit', key);
+    return d && d.until && d.until > Date.now() ? Math.ceil((d.until - Date.now()) / 60000) : 0;
+  }
+  async function rlHit(env, key, max, win) {
+    const now = Date.now();
+    let d = await getDoc(env, 'ratelimit', key);
+    if (!d || now - d.first > win || (d.until && d.until <= now)) d = { n: 0, first: now };
+    d.n++;
+    if (d.n >= max) d.until = now + win;
+    await putDoc(env, 'ratelimit', key, d, {});
+  }
+  const rlKey = async (kind, v) => kind + '_' + (await sha(kind + ':' + v)).slice(0, 40);
+  const ipOf = (req) => req.headers.get('cf-connecting-ip') || 'local';
+
+  /* ----- 관리자 ----- */
+  async function adminBilling(env) {
+    const all = async (q, ...b) => ((await env.DB.prepare(q).bind(...b).all()).results || []);
+    const today = kstDay();
+    const users = await all('SELECT id,email,created FROM users');
+    const docs = await all("SELECT col,id,data FROM docs WHERE col IN ('profiles','links','subs','academies','amember','verify','payments')");
+    const P = {}, S = {}, A = {}, M = {}, V = {}, pays = [], links = [];
+    docs.forEach((r) => {
+      const d = parse(r);
+      if (r.col === 'profiles') P[r.id] = d; else if (r.col === 'subs') S[r.id] = d; else if (r.col === 'academies') A[r.id] = d;
+      else if (r.col === 'amember') M[r.id] = d; else if (r.col === 'verify') V[r.id] = d; else if (r.col === 'payments') pays.push({ id: r.id, ...d });
+      else if (!r.id.endsWith('__pt')) links.push(d);
+    });
+    const golf = [];
+    for (const l of links) if ((l.sport || fid((P[l.coachId] || {}).field)) === 'golf') golf.push(l);
+    const email = {}, created = {};
+    users.forEach((u) => { email['u_' + u.id] = u.email; created['u_' + u.id] = u.created; });
+    const activeBy = {}, pendingBy = {};
+    golf.forEach((l) => { const t = l.status === 'active' ? activeBy : pendingBy; (t[l.coachId] = t[l.coachId] || new Set()).add(l.playerId); });
+    const paidOf = (subject) => pays.filter((p) => p.subject === subject);
+    const month = today.slice(0, 7);
+    const sumPaid = (L, m) => L.filter((p) => !m || String(p.date).slice(0, 7) === m).reduce((a, p) => a + (+p.amount || 0), 0);
+    const proOf = (uid) => { const m = M[uid]; if (!m || m.status !== 'active' || !A[m.academyId]) return null; return (A[m.academyId].ownerId === uid && m.pro === false) ? null : m.academyId; };
+    // 개인 코치: 코치 기능을 켰거나 선수 연결이 있는 회원 중 아카데미 소속 프로가 아닌 사람
+    const coaches = Object.keys(email).filter((uid) => { const p = P[uid] || {}; return (p.coach || (p.coaches && p.coaches.golf) || activeBy[uid] || pendingBy[uid]) && !proOf(uid); }).map((uid) => {
+      const sv = subView(S['c_' + uid], today);
+      return { subject: 'c_' + uid, id: uid, name: (P[uid] || {}).name || '(프로필 없음)', email: email[uid], created: created[uid], verified: !!(V[uid] && V[uid].verified),
+        players: (activeBy[uid] || new Set()).size, pending: (pendingBy[uid] || new Set()).size, sub: sv, paid: sumPaid(paidOf('c_' + uid)) };
+    });
+    const academies = Object.entries(A).map(([aid, a]) => {
+      const mem = Object.entries(M).filter(([, m]) => m.academyId === aid);
+      const pros = mem.filter(([uid, m]) => m.status === 'active' && (uid !== a.ownerId || m.pro !== false)).map(([uid]) => uid);
+      const set = new Set(); pros.forEach((uid) => (activeBy[uid] || new Set()).forEach((p) => set.add(p)));
+      const sv = subView(S['a_' + aid], today);
+      return { subject: 'a_' + aid, id: aid, name: a.name, ownerName: (P[a.ownerId] || {}).name || '', ownerEmail: email[a.ownerId] || '', ownerVerified: !!(V[a.ownerId] && V[a.ownerId].verified), created: a.createdAt,
+        pros: pros.map((uid) => ({ id: uid, name: (P[uid] || {}).name || '', players: (activeBy[uid] || new Set()).size })), pendingPros: mem.filter(([, m]) => m.status !== 'active').length,
+        players: set.size, sub: sv, paid: sumPaid(paidOf('a_' + aid)) };
+    });
+    const live = (L) => L.filter((x) => x.sub.ok);
+    const mrr = (L) => live(L).reduce((a, x) => a + x.sub.monthly, 0);
+    const pc = pays.filter((p) => String(p.subject).startsWith('c_')), pa = pays.filter((p) => String(p.subject).startsWith('a_'));
+    const names = {}; coaches.forEach((c) => { names[c.subject] = c.name; }); academies.forEach((a) => { names[a.subject] = a.name; });
+    return J({
+      today, enforce: await billingOn(env), plans: Object.values(PLANS), coaches, academies,
+      payments: pays.sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.at || 0) - (a.at || 0)).slice(0, 200).map((p) => ({ ...p, name: names[p.subject] || p.name || '' })),
+      totals: {
+        coaches: coaches.length, academies: academies.length, academyPros: academies.reduce((a, x) => a + x.pros.length, 0), academyPlayers: academies.reduce((a, x) => a + x.players, 0),
+        paidCoaches: live(coaches).length, paidAcademies: live(academies).length,
+        expiring: coaches.concat(academies).filter((x) => x.sub.state === 'expiring').length,
+        expired: coaches.concat(academies).filter((x) => x.sub.state === 'expired').length,
+        requested: coaches.concat(academies).filter((x) => x.sub.requested).length,
+        mrrCoach: mrr(coaches), mrrAcademy: mrr(academies), mrr: mrr(coaches) + mrr(academies),
+        paidMonthCoach: sumPaid(pc, month), paidMonthAcademy: sumPaid(pa, month), paidMonth: sumPaid(pays, month),
+        paidTotalCoach: sumPaid(pc), paidTotalAcademy: sumPaid(pa), paidTotal: sumPaid(pays),
+      },
+    });
+  }
+  async function subjectOk(env, subject) {
+    if (/^c_u_[a-z0-9]{4,40}$/.test(subject)) return !!(await getDoc(env, 'profiles', subject.slice(2))) && 'coach';
+    if (/^a_a[a-z0-9]{4,40}$/.test(subject)) return !!(await getDoc(env, 'academies', subject.slice(2))) && 'academy';
+    return false;
+  }
+  async function adminSub(env, admin, b) {
+    const subject = str(b.subject, 60), kind = await subjectOk(env, subject);
+    if (!kind) return fail('대상을 찾지 못했어요.', 404);
+    const cur = (await getDoc(env, 'subs', subject)) || { subject, status: 'none', history: [] };
+    const today = kstDay(), act = b.action;
+    const meta = subject.startsWith('c_') ? { owner: subject.slice(2) } : { coach: subject.slice(2) };
+    const log = (what) => { cur.history = [...(cur.history || []).slice(-49), { what, plan: cur.plan || null, start: cur.start || null, end: cur.end || null, at: Date.now(), by: admin.email }]; };
+    if (act === 'reject') { cur.requested = null; log('reject'); }
+    else if (act === 'suspend') { cur.status = 'suspended'; log('suspend'); }
+    else if (act === 'resume') { cur.status = 'active'; log('resume'); }
+    else if (act === 'approve' || act === 'set') {
+      const plan = PLANS[b.plan || (cur.requested && cur.requested.plan)];
+      if (!plan || plan.kind !== kind) return fail(kind === 'coach' ? '개인 코치 요금제를 골라 주세요.' : '아카데미 요금제를 골라 주세요.');
+      let start = b.start, end = b.end;
+      if (act === 'approve' && !isDate(start)) {
+        const v = subView(cur, today);
+        start = (v.ok || v.state === 'scheduled') && cur.end >= today ? addDays(cur.end, 1) : today; // 남은 기간이 있으면 이어서 연장
+      }
+      if (!isDate(start)) return fail('시작일을 확인해 주세요.');
+      if (!isDate(end)) end = planEnd(start, plan.months);
+      if (end < start) return fail('만료일이 시작일보다 빨라요.');
+      Object.assign(cur, { plan: plan.id, start, end, status: 'active' });
+      if (act === 'approve') cur.requested = null;
+      log(act);
+    } else return fail('지원하지 않는 작업이에요.');
+    cur.updatedAt = Date.now();
+    await putDoc(env, 'subs', subject, cur, meta);
+    return J({ ok: true, sub: subView(cur, today) });
+  }
+  async function adminPayment(env, admin, b) {
+    if (b.del) { const id = str(b.id, 40); if (!/^pay[a-z0-9]+$/.test(id)) return fail('잘못된 기록이에요.'); await delDoc(env, 'payments', id); return J({ ok: true }); }
+    const subject = str(b.subject, 60);
+    if (!(await subjectOk(env, subject))) return fail('대상을 찾지 못했어요.', 404);
+    const amount = Math.round(+b.amount || 0);
+    if (!(amount > 0 && amount <= 100000000)) return fail('금액을 확인해 주세요.');
+    const date = isDate(b.date) ? b.date : kstDay();
+    const sub = await getDoc(env, 'subs', subject);
+    const id = 'pay' + rand(6);
+    // 결제(입금) 기록은 탈퇴해도 남도록 owner 를 비워 둬요 (전자상거래법 보관 의무 검토 필요)
+    await putDoc(env, 'payments', id, { subject, amount, date, plan: (sub && sub.plan) || null, method: ['transfer', 'card', 'cash', 'other'].includes(b.method) ? b.method : 'transfer', memo: str(b.memo, 200), at: Date.now(), by: admin.email }, {});
+    return J({ ok: true, id });
+  }
+  async function adminEnforce(env, admin, b) {
+    await putDoc(env, 'sys', 'billing', { enforce: !!b.on, at: Date.now(), by: admin.email }, {});
+    return J({ ok: true, enforce: !!b.on });
+  }
+  async function adminVerify(env, admin, b) {
+    const id = str(b.id, 60);
+    if (!(await getDoc(env, 'profiles', id))) return fail('회원을 찾지 못했어요.', 404);
+    if (b.verified) await putDoc(env, 'verify', id, { verified: true, how: 'admin', at: Date.now(), by: admin.email }, { owner: id });
+    else await delDoc(env, 'verify', id);
+    return J({ ok: true });
+  }
+
+  /* ----- 매일 알림: 만료 7일·1일 전, 만료일, 만료 다음 날 (무료 웹 푸시) ----- */
+  async function expiryReminders(env, pushTo) {
+    const today = kstDay();
+    const rows = (await env.DB.prepare("SELECT id,data FROM docs WHERE col='subs'").all()).results || [];
+    let sent = 0;
+    for (const r of rows) {
+      const s = parse(r);
+      if (s.status !== 'active' || !isDate(s.end)) continue;
+      const left = dayDiff(today, s.end);
+      if (![7, 1, 0, -1].includes(left)) continue;
+      let to = r.id.slice(2);
+      if (r.id.startsWith('a_')) { const a = await getDoc(env, 'academies', to); if (!a) continue; to = a.ownerId; }
+      const title = left < 0 ? 'FeedUp 요금제 기간이 끝났어요' : left === 0 ? 'FeedUp 요금제가 오늘 끝나요' : 'FeedUp 요금제가 ' + left + '일 뒤 끝나요';
+      sent += await pushTo(env, to, { title, body: '만료일 ' + s.end + ' · 연장은 내 정보 → 요금제에서 신청해 주세요.', url: '/', tag: 'sub-' + r.id + '-' + left,
+        en: { title: left < 0 ? 'Your FeedUp plan has ended' : left === 0 ? 'Your FeedUp plan ends today' : 'Your FeedUp plan ends in ' + left + ' day(s)', body: 'Ends ' + s.end + ' · Renew in My page → Plan.' } });
+    }
+    // 오래된 로그인 제한 기록 정리
+    await env.DB.prepare("DELETE FROM docs WHERE col='ratelimit' AND updated<?").bind(Date.now() - 2 * 864e5).run();
+    return sent;
+  }
+
+  return {
+    billingOn, memberOf, entitlement, canAddPlayer, coachWriteOk, academyDup, PAY_MSG, billingState, requestPlan,
+    create, join, manage, transfer, overview, rlLocked, rlHit, rlKey, ipOf,
+    adminBilling, adminSub, adminPayment, adminEnforce, adminVerify, expiryReminders,
+  };
+}
