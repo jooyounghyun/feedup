@@ -14,6 +14,7 @@ export const PLANS = {
   c20m: { id: 'c20m', kind: 'coach', name: '개인 코치 · 선수 20명 · 월간', players: 20, months: 1, price: 50000 },
   c20y: { id: 'c20y', kind: 'coach', name: '개인 코치 · 선수 20명 · 연간', players: 20, months: 12, price: 400000 },
   c40m: { id: 'c40m', kind: 'coach', name: '개인 코치 · 선수 40명 · 월간', players: 40, months: 1, price: 70000 },
+  c40y: { id: 'c40y', kind: 'coach', name: '개인 코치 · 선수 40명 · 연간', players: 40, months: 12, price: 500000 },
   a20m: { id: 'a20m', kind: 'academy', name: '아카데미 · 선수 20명 · 월간', players: 20, pros: 4, months: 1, price: 100000 },
   a20y: { id: 'a20y', kind: 'academy', name: '아카데미 · 선수 20명 · 연간', players: 20, pros: 4, months: 12, price: 900000 },
   a40m: { id: 'a40m', kind: 'academy', name: '아카데미 · 선수 40명 · 월간', players: 40, pros: 4, months: 1, price: 120000 },
@@ -72,15 +73,15 @@ export function makeBilling(h) {
     const a = await getDoc(env, 'academies', m.academyId);
     if (!a) return null;
     const owner = a.ownerId === uid;
-    // 대표는 직접 레슨할 때(pro: true)만 소속 프로 4명에 포함돼요
-    return { id: m.academyId, academy: a, member: m, owner, active: m.status === 'active', pro: m.status === 'active' && (!owner || m.pro !== false) };
+    // 소속 프로는 대표 포함 최대 4명 (대표는 항상 프로로 셈)
+    return { id: m.academyId, academy: a, member: m, owner, active: m.status === 'active', pro: m.status === 'active' };
   }
   async function membersOf(env, academyId) {
     return (await rowsIn(env, 'amember', 'coach', [academyId])).map((r) => ({ id: r.id, ...parse(r) })).filter((m) => m.academyId === academyId);
   }
   async function prosOf(env, academyId, a) {
     a = a || (await getDoc(env, 'academies', academyId));
-    return (await membersOf(env, academyId)).filter((m) => m.status === 'active' && (m.id !== (a && a.ownerId) || m.pro !== false)).map((m) => m.id);
+    return (await membersOf(env, academyId)).filter((m) => m.status === 'active').map((m) => m.id);
   }
   // 코치 한 명의 골프 선수 연결 (status 상관없이)
   async function golfLinksOf(env, coaches) {
@@ -198,7 +199,7 @@ export function makeBilling(h) {
     if (await getDoc(env, 'amember', ME)) return fail('이미 아카데미에 소속돼 있어요. 한 계정은 아카데미 하나에만 속할 수 있어요.', 409);
     const id = 'a' + rand(6);
     await putDoc(env, 'academies', id, { ownerId: ME, name, createdAt: Date.now() }, { owner: ME, coach: id });
-    await putDoc(env, 'amember', ME, { academyId: id, role: 'owner', status: 'active', pro: true, at: Date.now() }, { owner: ME, coach: id });
+    await putDoc(env, 'amember', ME, { academyId: id, role: 'owner', status: 'active', at: Date.now() }, { owner: ME, coach: id });
     const code = await academyCode(env, id);
     return J({ ok: true, id, code });
   }
@@ -233,11 +234,6 @@ export function makeBilling(h) {
       const name = str(b.name, 40).trim(); if (!name) return fail('이름을 적어 주세요.');
       await putDoc(env, 'academies', id, { ...am.academy, name }, { owner: ME, coach: id }); return J({ ok: true });
     }
-    if (act === 'ownerpro') {
-      const on = !!b.on;
-      if (on && (await prosOf(env, id, am.academy)).filter((x) => x !== ME).length >= ACADEMY_MAX_PROS) return fail('소속 프로가 이미 ' + ACADEMY_MAX_PROS + '명이에요.', 409);
-      await putDoc(env, 'amember', ME, { ...am.member, pro: on }, { owner: ME, coach: id }); return J({ ok: true });
-    }
     if (act === 'close') {
       const ms = await membersOf(env, id);
       if (ms.some((m) => m.id !== ME)) return fail('다른 프로(승인 대기 포함)가 남아 있어요. 먼저 내보내 주세요.', 409);
@@ -250,7 +246,7 @@ export function makeBilling(h) {
     if (!m || m.academyId !== id || target === ME) return fail('소속 프로를 찾지 못했어요.', 404);
     if (act === 'approve') {
       if (m.status === 'active') return J({ ok: true });
-      if ((await prosOf(env, id, am.academy)).length >= ACADEMY_MAX_PROS) return fail('소속 프로는 아카데미당 최대 ' + ACADEMY_MAX_PROS + '명이에요.', 409);
+      if ((await prosOf(env, id, am.academy)).length >= ACADEMY_MAX_PROS) return fail('소속 프로는 대표 포함 아카데미당 최대 ' + ACADEMY_MAX_PROS + '명이에요.', 409);
       // 구독 중이면 들어올 프로의 선수까지 더해도 인원 안인지 확인 (같은 선수는 한 번만)
       const sub = subView(await getDoc(env, 'subs', 'a_' + id));
       if (sub.ok) {
@@ -394,7 +390,7 @@ export function makeBilling(h) {
     const paidOf = (subject) => pays.filter((p) => p.subject === subject);
     const month = today.slice(0, 7);
     const sumPaid = (L, m) => L.filter((p) => !m || String(p.date).slice(0, 7) === m).reduce((a, p) => a + (+p.amount || 0), 0);
-    const proOf = (uid) => { const m = M[uid]; if (!m || m.status !== 'active' || !A[m.academyId]) return null; return (A[m.academyId].ownerId === uid && m.pro === false) ? null : m.academyId; };
+    const proOf = (uid) => { const m = M[uid]; return m && m.status === 'active' && A[m.academyId] ? m.academyId : null; };
     // 개인 코치: 코치 기능을 켰거나 선수 연결이 있는 회원 중 아카데미 소속 프로가 아닌 사람
     const coaches = Object.keys(email).filter((uid) => { const p = P[uid] || {}; return (p.coach || (p.coaches && p.coaches.golf) || activeBy[uid] || pendingBy[uid]) && !proOf(uid); }).map((uid) => {
       const sv = subView(S['c_' + uid], today);
@@ -403,7 +399,7 @@ export function makeBilling(h) {
     });
     const academies = Object.entries(A).map(([aid, a]) => {
       const mem = Object.entries(M).filter(([, m]) => m.academyId === aid);
-      const pros = mem.filter(([uid, m]) => m.status === 'active' && (uid !== a.ownerId || m.pro !== false)).map(([uid]) => uid);
+      const pros = mem.filter(([, m]) => m.status === 'active').map(([uid]) => uid);
       const set = new Set(); pros.forEach((uid) => (activeBy[uid] || new Set()).forEach((p) => set.add(p)));
       const sv = subView(S['a_' + aid], today);
       return { subject: 'a_' + aid, id: aid, name: a.name, ownerName: (P[a.ownerId] || {}).name || '', ownerEmail: email[a.ownerId] || '', ownerVerified: !!(V[a.ownerId] && V[a.ownerId].verified), created: a.createdAt,

@@ -137,12 +137,11 @@ function render(){
   h+='</div><p class="note">앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드리고, 입금이 확인되면 기간이 시작돼요.</p></div>';
   // 초대 코드
   h+='<div class="card"><b>프로 초대 코드</b><div class="code" style="margin:8px 0">'+esc(D.code||'------')+'</div><p class="note" style="margin-top:0">프로가 앱의 내 정보 → 아카데미에 이 코드를 입력하면 가입 요청이 와요. 대표 포함 최대 '+D.maxPros+'명.</p>'+
-    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button class="btn2" data-act="code">새 코드로 바꾸기</button><button class="btn2" data-act="rename">이름 바꾸기</button></div>'+
-    '<label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-weight:700;font-size:13.5px"><input type="checkbox" id="ownerpro"'+(A.pro?' checked':'')+'> 대표도 직접 레슨해요 (프로 '+D.maxPros+'명에 포함)</label></div></div>';
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button class="btn2" data-act="code">새 코드로 바꾸기</button><button class="btn2" data-act="rename">이름 바꾸기</button></div>'+'</div></div>';
   // 프로
   h+='<h2>소속 프로 <small>'+pros.length+'/'+D.maxPros+'명</small></h2><div class="tw"><table style="min-width:520px"><thead><tr><th>이름</th><th>상태</th><th class="n">담당 선수</th><th class="n">4주 연습일</th><th class="n">4주 레슨</th><th class="n">4주 피드백</th><th></th></tr></thead><tbody>'+
     D.members.map(m=>{const ps=D.players.filter(p=>p.pros.includes(m.id)),sum=k=>ps.reduce((a,p)=>a+p.stats[k],0);
-      return '<tr><td><div class="nm">'+esc(m.name)+'</div></td><td>'+(m.owner?'<span class="r coach">대표</span>':'')+(m.status!=='active'?'<span class="r warn">승인 대기</span>':m.pro?'<span class="r player">프로</span>':'<span class="muted">레슨 안 함</span>')+'</td>'+
+      return '<tr><td><div class="nm">'+esc(m.name)+'</div></td><td>'+(m.owner?'<span class="r coach">대표</span>':'')+(m.status!=='active'?'<span class="r warn">승인 대기</span>':'<span class="r player">프로</span>')+'</td>'+
       '<td class="n">'+m.players+'</td><td class="n">'+sum('days')+'</td><td class="n">'+sum('lessons')+'</td><td class="n">'+sum('feedback')+'</td><td style="text-align:right">'+
       (m.owner?'':(m.status!=='active'?'<button class="btn2 dark" data-act="approve" data-v="'+esc(m.id)+'">승인</button> ':'')+'<button class="btn2 del" data-act="remove" data-v="'+esc(m.id)+'">'+(m.status!=='active'?'거절':'내보내기')+'</button>')+'</td></tr>';}).join('')+'</tbody></table></div>';
   // 선수
@@ -159,7 +158,6 @@ function render(){
   h+='<div class="tw"><table style="min-width:420px"><thead><tr><th>주 시작</th><th class="n">연습한 선수</th><th class="n">연습 시간</th><th class="n">레슨</th><th class="n">숙제</th><th class="n">피드백</th></tr></thead><tbody>'+T.slice().reverse().map(t=>'<tr><td>'+dot(t.week).slice(5)+'</td><td class="n">'+t.active+'</td><td class="n">'+(t.minutes?t.minutes+'분':'–')+'</td><td class="n">'+t.lessons+'</td><td class="n">'+(t.hwRate==null?'–':t.hwRate+'%')+'</td><td class="n">'+t.feedback+'</td></tr>').join('')+'</tbody></table></div></div>';
   h+='<h2>아카데미 닫기</h2><div class="card"><p class="note" style="margin-top:0">다른 프로(승인 대기 포함)를 모두 내보낸 뒤 닫을 수 있어요. 선수 연결과 기록은 지워지지 않아요.</p><button class="btn2 del" data-act="close" style="margin-top:8px">아카데미 닫기</button></div>';
   $('#main').innerHTML=h;
-  $('#ownerpro').addEventListener('change',e=>act('ownerpro',{on:e.target.checked},null,()=>{e.target.checked=!e.target.checked;}));
 }
 async function act(action,extra,confirmMsg,undo){
   if(confirmMsg&&!confirm(confirmMsg)){if(undo)undo();return;}
