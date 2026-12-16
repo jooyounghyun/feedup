@@ -128,6 +128,47 @@ export function makeBilling(h) {
     if (!(await billingOn(env))) return true;
     return (await entitlement(env, coachId)).sub.ok;
   }
+  /* ----- 동시 요청 보호 -----
+     D1(SQLite)은 SQL 문장 하나를 한 번에 하나씩 처리해요. 그래서 "정원 확인"과 "저장"을 UPDATE 한 문장의 WHERE 안에 넣으면
+     승인 요청이 동시에 와도 정원을 넘길 수 없어요. (JS에서 먼저 하는 확인은 빠른 안내용이고, 최종 판정은 이 문장이에요) */
+  // 골프 연결만: PT 연결(__pt) 제외, 예전 연결은 코치 가입 종목으로 판단 (linkSport 와 같은 규칙)
+  const GOLF = (t) => `(${t}.id NOT LIKE '%!_!_pt' ESCAPE '!' AND COALESCE(json_extract(${t}.data,'$.sport'), (SELECT COALESCE(json_extract(p.data,'$.field.id'), json_extract(p.data,'$.field')) FROM docs p WHERE p.col='profiles' AND p.id=${t}.coach), 'golf')='golf')`;
+  const ACTIVE = (t) => `json_extract(${t}.data,'$.status')='active'`;
+  const ACTIVE_PROS = `SELECT m.id FROM docs m WHERE m.col='amember' AND m.coach=? AND json_extract(m.data,'$.status')='active'`;
+  async function guardedUpdate(env, col, id, data, meta, cond, binds) {
+    const r = await env.DB.prepare(
+      'UPDATE docs SET data=?, owner=?, player=?, coach=?, updated=? WHERE col=? AND id=?' + (cond ? ' AND ' + cond : '')
+    ).bind(JSON.stringify(data), meta.owner || null, meta.player || null, meta.coach || null, Date.now(), col, id, ...binds).run();
+    return (r.meta && r.meta.changes) || 0;
+  }
+  async function insertOnce(env, col, id, data, meta) {
+    const r = await env.DB.prepare('INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(col,id) DO NOTHING')
+      .bind(col, id, meta.owner || null, meta.player || null, meta.coach || null, JSON.stringify(data), Date.now()).run();
+    return (r.meta && r.meta.changes) || 0;
+  }
+  // 선수 연결 승인: 중복 등록·정원을 한 문장으로 확인하며 저장. 실패하면 이유 문구, 성공하면 null
+  async function approveLink(env, coachId, linkId, cur) {
+    const pre = (await academyDup(env, coachId, cur.playerId)) || (await canAddPlayer(env, coachId, cur.playerId));
+    if (pre) return pre;
+    const ent = await entitlement(env, coachId);
+    const conds = [`json_extract(data,'$.status')<>'active'`], binds = [];
+    if (ent.scope === 'academy') {
+      // 같은 아카데미의 다른 프로에게 이미 활성 연결된 선수면 안 돼요
+      conds.push(`NOT EXISTS (SELECT 1 FROM docs l WHERE l.col='links' AND l.player=? AND l.coach<>? AND l.coach IN (${ACTIVE_PROS}) AND ${ACTIVE('l')} AND ${GOLF('l')})`);
+      binds.push(cur.playerId, coachId, ent.academyId);
+    }
+    if (ent.sub.ok) {
+      const scope = ent.scope === 'academy' ? `l.coach IN (${ACTIVE_PROS})` : 'l.coach=?';
+      conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND ${scope} AND ${ACTIVE('l')} AND ${GOLF('l')} AND l.player<>?) < ?`);
+      binds.push(ent.scope === 'academy' ? ent.academyId : coachId, cur.playerId, ent.sub.limit);
+    }
+    const next = { ...cur, status: 'active', approvedAt: Date.now() };
+    const n = await guardedUpdate(env, 'links', linkId, next, { coach: cur.coachId, player: cur.playerId }, conds.join(' AND '), binds);
+    if (n) return null;
+    const now = await getDoc(env, 'links', linkId);
+    if (now && now.status === 'active') return null; // 다른 요청이 먼저 승인함
+    return (await academyDup(env, coachId, cur.playerId)) || (await canAddPlayer(env, coachId, cur.playerId)) || '동시에 들어온 다른 요청 때문에 승인하지 못했어요. 새로고침 후 다시 시도해 주세요.';
+  }
   const PAY_MSG = '요금제 이용 기간이 끝나서 새 기록을 쓸 수 없어요. 지난 기록은 계속 볼 수 있어요. (내 정보 → 요금제)';
   // 같은 아카데미의 다른 프로에게 이미 등록·요청된 선수인지
   async function academyDup(env, coachId, playerId) {
@@ -196,10 +237,12 @@ export function makeBilling(h) {
   async function create(env, ME, b) {
     const name = str(b.name, 40).trim();
     if (!name) return fail('아카데미 이름을 적어 주세요.');
-    if (await getDoc(env, 'amember', ME)) return fail('이미 아카데미에 소속돼 있어요. 한 계정은 아카데미 하나에만 속할 수 있어요.', 409);
+    const busy = '이미 아카데미에 소속돼 있어요. 한 계정은 아카데미 하나에만 속할 수 있어요.';
+    if (await getDoc(env, 'amember', ME)) return fail(busy, 409);
     const id = 'a' + rand(6);
+    // 소속 기록을 먼저 "없을 때만" 넣어요. 동시에 두 번 눌러도 아카데미는 하나만 생겨요
+    if (!(await insertOnce(env, 'amember', ME, { academyId: id, role: 'owner', status: 'active', at: Date.now() }, { owner: ME, coach: id }))) return fail(busy, 409);
     await putDoc(env, 'academies', id, { ownerId: ME, name, createdAt: Date.now() }, { owner: ME, coach: id });
-    await putDoc(env, 'amember', ME, { academyId: id, role: 'owner', status: 'active', at: Date.now() }, { owner: ME, coach: id });
     const code = await academyCode(env, id);
     return J({ ok: true, id, code });
   }
@@ -211,7 +254,8 @@ export function makeBilling(h) {
     if (cur) return fail(cur.academyId === c.academyId ? (cur.status === 'active' ? '이미 이 아카데미 소속이에요.' : '이미 요청했어요. 대표 승인을 기다리는 중이에요.') : '이미 다른 아카데미에 소속돼 있어요. 먼저 나간 뒤 다시 시도해 주세요.', 409);
     const a = await getDoc(env, 'academies', c.academyId);
     if (!a) return fail('아카데미를 찾지 못했어요.', 404);
-    await putDoc(env, 'amember', ME, { academyId: c.academyId, role: 'pro', status: 'pending', at: Date.now() }, { owner: ME, coach: c.academyId });
+    if (!(await insertOnce(env, 'amember', ME, { academyId: c.academyId, role: 'pro', status: 'pending', at: Date.now() }, { owner: ME, coach: c.academyId })))
+      return fail('이미 아카데미에 가입 요청했거나 소속돼 있어요.', 409);
     return J({ ok: true, name: a.name });
   }
   async function ownerOnly(env, ME) {
@@ -255,7 +299,19 @@ export function makeBilling(h) {
         (await golfLinksOf(env, [...pros, target])).forEach((l) => { if (l.status === 'active') set.add(l.playerId); });
         if (set.size > sub.limit) return fail('이 프로의 선수까지 더하면 아카데미 인원(' + sub.limit + '명)을 넘어요. 요금제를 바꾸거나 선수 연결을 정리해 주세요.', 409);
       }
-      await putDoc(env, 'amember', target, { ...m, status: 'active', approvedAt: Date.now() }, { owner: target, coach: id });
+      // 최종 판정: 대표 포함 4명, 구독 중이면 선수 합계까지 한 문장으로 확인하며 저장 (동시 승인 보호)
+      const conds = [`json_extract(data,'$.status')<>'active'`, `json_extract(data,'$.academyId')=?`, `(SELECT COUNT(*) FROM docs m WHERE m.col='amember' AND m.coach=? AND json_extract(m.data,'$.status')='active') < ?`];
+      const binds = [id, id, ACADEMY_MAX_PROS];
+      if (sub.ok) {
+        conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND (l.coach IN (${ACTIVE_PROS}) OR l.coach=?) AND ${ACTIVE('l')} AND ${GOLF('l')}) <= ?`);
+        binds.push(id, target, sub.limit);
+      }
+      const n = await guardedUpdate(env, 'amember', target, { ...m, status: 'active', approvedAt: Date.now() }, { owner: target, coach: id }, conds.join(' AND '), binds);
+      if (!n) {
+        const now = await getDoc(env, 'amember', target);
+        if (now && now.status === 'active' && now.academyId === id) return J({ ok: true });
+        return fail('동시에 들어온 다른 승인 때문에 정원(대표 포함 ' + ACADEMY_MAX_PROS + '명 또는 선수 인원)을 넘어 승인하지 못했어요.', 409);
+      }
       return J({ ok: true });
     }
     if (act === 'remove') { await delDoc(env, 'amember', target); return J({ ok: true }); }
@@ -274,8 +330,13 @@ export function makeBilling(h) {
     if (ex) return fail('이미 그 프로와 연결된 선수예요.', 409);
     const diff = await sameSpace(env, player, to);
     if (diff) return fail('선수와 프로의 사용 방식(아카데미/개인)이 달라 옮길 수 없어요. 관리자에게 문의해 주세요.', 409);
-    await putDoc(env, 'links', to + '__' + player, { coachId: to, playerId: player, status: 'active', sport: 'golf', createdAt: Date.now(), approvedAt: Date.now(), transferredFrom: from, transferredBy: ME }, { coach: to, player });
-    await delDoc(env, 'links', from + '__' + player);
+    // 새 연결 추가와 예전 연결 삭제를 한 번에 (중간에 실패해도 둘 다 되거나 둘 다 안 돼요)
+    const res = await env.DB.batch([
+      env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) SELECT 'links',?,NULL,?,?,?,? WHERE EXISTS (SELECT 1 FROM docs WHERE col='links' AND id=? AND json_extract(data,'$.status')='active') ON CONFLICT(col,id) DO NOTHING")
+        .bind(to + '__' + player, player, to, JSON.stringify({ coachId: to, playerId: player, status: 'active', sport: 'golf', createdAt: Date.now(), approvedAt: Date.now(), transferredFrom: from, transferredBy: ME }), Date.now(), from + '__' + player),
+      env.DB.prepare("DELETE FROM docs WHERE col='links' AND id=? AND EXISTS (SELECT 1 FROM docs WHERE col='links' AND id=? AND coach=? AND json_extract(data,'$.transferredFrom')=? AND json_extract(data,'$.status')='active')").bind(from + '__' + player, to + '__' + player, to, from),
+    ]);
+    if (!((res[0].meta && res[0].meta.changes) || 0)) return fail('다른 요청이 먼저 처리돼서 옮기지 못했어요. 새로고침 후 다시 시도해 주세요.', 409);
     return J({ ok: true });
   }
 
@@ -506,7 +567,7 @@ export function makeBilling(h) {
   }
 
   return {
-    billingOn, memberOf, entitlement, canAddPlayer, coachWriteOk, academyDup, PAY_MSG, billingState, requestPlan,
+    billingOn, memberOf, entitlement, canAddPlayer, approveLink, coachWriteOk, academyDup, PAY_MSG, billingState, requestPlan,
     create, join, manage, transfer, overview, rlLocked, rlHit, rlKey, ipOf,
     adminBilling, adminSub, adminPayment, adminEnforce, adminVerify, expiryReminders,
   };

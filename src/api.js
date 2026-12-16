@@ -492,9 +492,9 @@ async function write(env, ME, b) {
       }
       if (cur.coachId !== ME || data.status !== 'active') return deny();
       if (cur.status !== 'active' && (await linkSport(env, cur)) === 'golf') {
-        const B = billing();
-        const why = (await B.academyDup(env, ME, cur.playerId)) || (await B.canAddPlayer(env, ME, cur.playerId));
-        if (why) return fail(why, 402);
+        // 골프 선수 승인: 정원·중복 확인과 저장을 한 번에 (동시 승인 보호)
+        const why = await billing().approveLink(env, ME, id, cur);
+        return why ? fail(why, 402) : J({ ok: true });
       }
       await putDoc(env, col, id, { ...cur, status: 'active', approvedAt: Date.now() }, { coach: cur.coachId, player: cur.playerId });
       return J({ ok: true });
