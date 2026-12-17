@@ -97,6 +97,7 @@ th.n{text-align:right}
 <body>
 <header><div class="in"><a class="logo" href="/">FeedUp.</a><span class="tag">ACADEMY</span><span class="sp"></span><span class="hbtns"><button class="hbtn" id="reload" type="button">새로고침</button><a class="hbtn dark" href="/">앱으로</a></span></div></header>
 <main id="main"><div class="state"><p>불러오는 중…</p></div></main>
+<script src="/pay.js?v=1"></script>
 <script>
 (function(){
 'use strict';
@@ -112,10 +113,12 @@ async function api(path,body){
   const j=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(j.error||('오류 '+r.status));e.status=r.status;throw e;}return j;
 }
 function msg(t,p,extra){$('#main').innerHTML='<div class="state"><div><h1>'+esc(t)+'</h1><p>'+esc(p)+'</p>'+(extra||'')+'</div></div>';}
+let PAY=null;
 async function load(){
   try{D=await api('/academy');}catch(e){if(e.status===401)return msg('로그인이 필요해요','앱에서 로그인한 뒤 다시 열어 주세요.','<a class="hbtn dark" href="/">앱에서 로그인하기</a>');return msg('불러오지 못했어요',e.message);}
   if(!D.academy)return msg('소속된 아카데미가 없어요','앱의 내 정보 → 아카데미에서 아카데미를 만들거나 코드를 입력해 주세요.','<a class="hbtn dark" href="/">앱으로</a>');
   if(!D.academy.owner)return msg(D.academy.name,'아카데미 관리는 대표('+(D.academy.ownerName||'')+')만 할 수 있어요. 내 선수 기록은 앱의 코치 모드에서 봐요.','<a class="hbtn dark" href="/">앱으로</a>');
+  if(window.FeedupPay&&!PAY){PAY=await FeedupPay.config();const pr=await FeedupPay.resume();if(pr){if(pr.error)alert(pr.error);else{D=await api('/academy');alert('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}}
   render();
 }
 function kpi(l,v,d,hl){return '<div class="card kpi'+(hl?' hl':'')+'"><div class="l">'+l+'</div><div class="v num">'+v+'</div>'+(d?'<div class="d">'+esc(d)+'</div>':'')+'</div>';}
@@ -133,8 +136,9 @@ function render(){
   h+='<div class="grid two" style="margin-top:10px"><div class="card"><b>아카데미 요금제</b><div style="margin-top:6px">';
   h+='<div class="plan"><span>'+esc(ST[sub.state]||'')+(sub.planName?' · '+esc(sub.planName):'')+(sub.start&&sub.end&&!['none','requested'].includes(sub.state)?'<br><span class="muted" style="font-size:12.5px">'+dot(sub.start)+' – '+dot(sub.end)+(sub.daysLeft>=0?' · '+sub.daysLeft+'일 남음':'')+'</span>':'')+'</span><b class="num" style="font-size:22px">'+D.totalPlayers+(sub.ok?' / '+sub.limit:'')+'명</b></div>';
   if(sub.requested){const rp=D.plans.find(x=>x.id===sub.requested.plan);h+='<div class="plan"><span>신청한 요금제: <b>'+esc(rp?rp.name:'')+'</b> ('+won(rp&&rp.price)+')<br><span class="muted" style="font-size:12.5px">관리자 확인 후 입금 안내를 드려요.</span></span><button class="btn2 del" data-act="plancancel">신청 취소</button></div>';}
-  D.plans.forEach(p=>{h+='<div class="plan"><span><b>'+esc(p.name.replace('아카데미 · ',''))+'</b> · 프로 최대 '+p.pros+'명<br><span class="num" style="font-size:18px;font-weight:700">'+won(p.price)+'</span><span class="muted" style="font-size:12.5px"> / '+(p.months===12?'1년':'1개월')+'</span></span><button class="btn2 dark" data-act="planreq" data-v="'+p.id+'"'+(sub.requested&&sub.requested.plan===p.id?' disabled':'')+'>'+(sub.ok&&sub.plan===p.id?'연장 신청':'신청')+'</button></div>';});
-  h+='</div><p class="note">앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드리고, 입금이 확인되면 기간이 시작돼요.</p></div>';
+  const pay=!!(PAY&&PAY.enabled);
+  D.plans.forEach(p=>{h+='<div class="plan"><span><b>'+esc(p.name.replace('아카데미 · ',''))+'</b> · 프로 최대 '+p.pros+'명<br><span class="num" style="font-size:18px;font-weight:700">'+won(p.price)+'</span><span class="muted" style="font-size:12.5px"> / '+(p.months===12?'1년':'1개월')+'</span></span>'+(pay?'<button class="btn2 dark" data-act="paynow" data-v="'+p.id+'">'+(sub.ok&&sub.plan===p.id?'연장 결제':'결제')+'</button>':'<button class="btn2 dark" data-act="planreq" data-v="'+p.id+'"'+(sub.requested&&sub.requested.plan===p.id?' disabled':'')+'>'+(sub.ok&&sub.plan===p.id?'연장 신청':'신청')+'</button>')+'</div>';});
+  h+='</div><p class="note">'+(pay?(PAY.test?'<b>테스트 결제</b>예요. 관리자에게만 보이고 실제로 출금되지 않아요.':'카드로 결제하면 바로 이용이 시작되고, 남은 기간이 있으면 그 뒤로 연장돼요.'):'앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드리고, 입금이 확인되면 기간이 시작돼요.')+'</p></div>';
   // 초대 코드
   h+='<div class="card"><b>프로 초대 코드</b><div class="code" style="margin:8px 0">'+esc(D.code||'------')+'</div><p class="note" style="margin-top:0">프로가 앱의 내 정보 → 아카데미에 이 코드를 입력하면 가입 요청이 와요. 대표 포함 최대 '+D.maxPros+'명.</p>'+
     '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button class="btn2" data-act="code">새 코드로 바꾸기</button><button class="btn2" data-act="rename">이름 바꾸기</button></div>'+'</div></div>';
@@ -165,6 +169,8 @@ async function act(action,extra,confirmMsg,undo){
 }
 document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-act]');if(!b)return;const v=b.dataset.v,a=b.dataset.act;
+  if(a==='paynow'){const p=D.plans.find(x=>x.id===v);if(!p||!confirm(p.name+' '+won(p.price)+'을 결제할까요?'+(PAY&&PAY.test?'\n(테스트 결제, 실제 출금 없음)':'')))return;
+    try{const r=await FeedupPay.start(v);if(r){await load();alert('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}catch(err){alert(err.message);}return;}
   if(a==='approve')return act('approve',{id:v});
   if(a==='remove')return act('remove',{id:v},'이 프로를 아카데미에서 내보낼까요? 프로의 선수 연결은 그 프로에게 그대로 남아요.');
   if(a==='code')return act('code',{},'새 코드로 바꾸면 이전 코드는 쓸 수 없어요. 바꿀까요?');

@@ -3,6 +3,7 @@
 // 선택: env.AI_ENABLED('true'일 때만 AI 호출), env.ANTHROPIC_MODEL, env.AI_DAILY_LIMIT
 
 import { makeBilling } from './billing.js';
+import { makePay } from './pay.js';
 
 const FIELD = 'golf';
 const TERMS_VERSION = '2026-10-draft';
@@ -924,6 +925,8 @@ let _billing = null;
 function billing() {
   return _billing || (_billing = makeBilling({ J, fail, getDoc, putDoc, delDoc, rowsIn, rand, sha, str, fid, linkSport }));
 }
+let _pay = null;
+function pay() { return _pay || (_pay = makePay({ J, fail, getDoc, putDoc, rand, str })); }
 
 /* ---------------- router ---------------- */
 
@@ -1069,6 +1072,8 @@ export async function onRequest({ request: req, env, params }) {
       const o = req.headers.get('origin');
       if (o && new URL(o).host !== new URL(req.url).host) return fail('허용되지 않은 요청이에요.', 403);
     }
+    // 포트원 웹훅: 로그인 없이 오지만 서명이 맞을 때만 처리 (src/pay.js)
+    if (path === '/pay/webhook' && m === 'POST') return await pay().webhook(req, env);
     if (path === '/auth/signup' && m === 'POST') return await signup(req, env);
     if (path === '/auth/login' && m === 'POST') return await login(req, env);
     if (path === '/auth/logout' && m === 'POST') return await logout(req, env);
@@ -1089,6 +1094,9 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/admin/space' && m === 'POST') return (await isAdmin(env, user)) ? await adminSpace(env, await body(req)) : fail('관리자만 바꿀 수 있어요.', 403);
     if (path === '/admin/overview' && m === 'GET') return (await isAdmin(env, user)) ? await adminOverview(env) : fail('관리자만 볼 수 있어요.', 403);
     if (path === '/state' && m === 'GET') return J(await state(env, ME));
+    if (path === '/pay/config' && m === 'GET') return pay().config(env, await isAdmin(env, user));
+    if (path === '/pay/prepare' && m === 'POST') return await pay().prepare(env, ME, user, await isAdmin(env, user), await body(req), billing());
+    if (path === '/pay/complete' && m === 'POST') return await pay().complete(env, ME, await body(req));
     if (path === '/billing/request' && m === 'POST') return await billing().requestPlan(env, ME, await body(req), await getDoc(env, 'profiles', ME));
     if (path === '/academy' && m === 'GET') return await billing().overview(env, ME, new URL(req.url));
     if (path === '/academy/create' && m === 'POST') return await billing().create(env, ME, await body(req));

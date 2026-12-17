@@ -1,7 +1,7 @@
 // FeedUp 요금제 · 아카데미 · 로그인 제한 (src/api.js 에서 불러 써요)
 // 데이터는 모두 기존 docs 표에 새 컬렉션으로 저장해요. 표 구조(스키마) 변경은 없어요.
 //   subs/<c_코치ID | a_아카데미ID>  구독 (요금제, 시작일, 만료일, 신청 내역)
-//   payments/<id>                    관리자가 직접 기록한 실제 입금 (예상 매출과 구분)
+//   payments/<id>                    실제 입금 (관리자 기록 + 포트원 결제, src/pay.js). 예상 매출과 구분
 //   academies/<아카데미ID>           아카데미 (대표, 이름)
 //   amember/<회원ID>                 아카데미 소속 (대표·프로, 승인 상태). 한 사람은 한 아카데미에만
 //   acodes/<코드>                    프로 초대 코드
@@ -57,6 +57,13 @@ export function subView(sub, today) {
   v.ok = v.state === 'active' || v.state === 'expiring';
   if (!v.ok) v.limit = 0;
   return v;
+}
+
+// 연장: 남은 기간이 있으면 시작일은 그대로 두고 만료일만 늘려요(이용이 끊기지 않게). 없으면 오늘부터.
+export function extend(cur, plan, today) {
+  const v = subView(cur, today);
+  if ((v.ok || v.state === 'scheduled') && cur.end >= today) return { plan: plan.id, start: cur.start, end: planEnd(addDays(cur.end, 1), plan.months) };
+  return { plan: plan.id, start: today, end: planEnd(today, plan.months) };
 }
 
 /* ---------------- 공통 ---------------- */
@@ -193,20 +200,23 @@ export function makeBilling(h) {
   }
 
   /* ----- 코치·대표: 요금제 신청 (결제 없이 관리자 승인) ----- */
+  // 요금제를 신청·결제할 수 있는 대상 확인 → { subject } 또는 { err }
+  async function planSubject(env, ME, plan, prof) {
+    const am = await memberOf(env, ME);
+    if (plan.kind === 'academy') {
+      if (!am || !am.owner) return { err: fail('아카데미 요금제는 아카데미 대표만 신청할 수 있어요.', 403) };
+      return { subject: 'a_' + am.id };
+    }
+    if (am && am.pro) return { err: fail('아카데미 소속 프로는 아카데미 요금제로 이용해요. 대표에게 문의해 주세요.', 409) };
+    if (!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)))) return { err: fail('코치 기능을 먼저 켜 주세요.', 403) };
+    return { subject: 'c_' + ME };
+  }
   async function requestPlan(env, ME, b, prof) {
     const plan = PLANS[b.plan];
     if (!plan) return fail('요금제를 골라 주세요.');
-    let subject;
-    if (plan.kind === 'academy') {
-      const am = await memberOf(env, ME);
-      if (!am || !am.owner) return fail('아카데미 요금제는 아카데미 대표만 신청할 수 있어요.', 403);
-      subject = 'a_' + am.id;
-    } else {
-      const am = await memberOf(env, ME);
-      if (am && am.pro) return fail('아카데미 소속 프로는 아카데미 요금제로 이용해요. 대표에게 문의해 주세요.', 409);
-      if (!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)))) return fail('코치 기능을 먼저 켜 주세요.', 403);
-      subject = 'c_' + ME;
-    }
+    const who = await planSubject(env, ME, plan, prof);
+    if (who.err) return who.err;
+    const subject = who.subject;
     const cur = (await getDoc(env, 'subs', subject)) || { subject, status: 'none', history: [] };
     if (b.cancel) cur.requested = null;
     else cur.requested = { plan: plan.id, at: Date.now(), by: ME };
@@ -472,7 +482,8 @@ export function makeBilling(h) {
     golf.forEach((l) => { const t = l.status === 'active' ? activeBy : pendingBy; (t[l.coachId] = t[l.coachId] || new Set()).add(l.playerId); });
     const paidOf = (subject) => pays.filter((p) => p.subject === subject);
     const month = today.slice(0, 7);
-    const sumPaid = (L, m) => L.filter((p) => !m || String(p.date).slice(0, 7) === m).reduce((a, p) => a + (+p.amount || 0), 0);
+    // 테스트 결제·취소된 결제는 실제 매출에서 빼요
+    const sumPaid = (L, m) => L.filter((p) => !p.test && !p.cancelled && (!m || String(p.date).slice(0, 7) === m)).reduce((a, p) => a + (+p.amount || 0), 0);
     const proOf = (uid) => { const m = M[uid]; return m && m.status === 'active' && A[m.academyId] ? m.academyId : null; };
     // 개인 코치: 코치 기능을 켰거나 선수 연결이 있는 회원 중 아카데미 소속 프로가 아닌 사람
     const coaches = Object.keys(email).filter((uid) => { const p = P[uid] || {}; return (p.coach || (p.coaches && p.coaches.golf) || activeBy[uid] || pendingBy[uid]) && !proOf(uid); }).map((uid) => {
@@ -527,10 +538,7 @@ export function makeBilling(h) {
       const plan = PLANS[b.plan || (cur.requested && cur.requested.plan)];
       if (!plan || plan.kind !== kind) return fail(kind === 'coach' ? '개인 코치 요금제를 골라 주세요.' : '아카데미 요금제를 골라 주세요.');
       let start = b.start, end = b.end;
-      if (act === 'approve' && !isDate(start)) {
-        const v = subView(cur, today);
-        start = (v.ok || v.state === 'scheduled') && cur.end >= today ? addDays(cur.end, 1) : today; // 남은 기간이 있으면 이어서 연장
-      }
+      if (act === 'approve' && !isDate(start)) ({ start, end } = extend(cur, plan, today)); // 남은 기간이 있으면 시작일은 두고 만료일만 연장
       if (!isDate(start)) return fail('시작일을 확인해 주세요.');
       if (!isDate(end)) end = planEnd(start, plan.months);
       if (end < start) return fail('만료일이 시작일보다 빨라요.');
@@ -589,7 +597,7 @@ export function makeBilling(h) {
   }
 
   return {
-    billingOn, memberOf, entitlement, canAddPlayer, approveLink, coachWriteOk, academyDup, PAY_MSG, billingState, requestPlan,
+    billingOn, memberOf, entitlement, canAddPlayer, approveLink, coachWriteOk, academyDup, PAY_MSG, billingState, requestPlan, planSubject,
     create, join, manage, transfer, overview, rlLocked, rlHit, rlKey, ipOf,
     adminBilling, adminSub, adminPayment, adminEnforce, adminVerify, expiryReminders,
   };

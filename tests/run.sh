@@ -11,6 +11,7 @@ rm -rf .state && mkdir -p .state
 echo "▶ 로컬 DB 준비"
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/api  --file ../schema.sql >/dev/null
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/race --file ../schema.sql >/dev/null
+$WR d1 execute DB --local --config "$CFG" --persist-to .state/pay  --file ../schema.sql >/dev/null
 
 echo "▶ 로컬 서버 시작 (port $PORT)"
 if curl -s -o /dev/null "http://localhost:$PORT/"; then echo "port $PORT 이 이미 사용 중이에요. PORT=다른번호 로 실행해 주세요."; exit 1; fi
@@ -28,3 +29,6 @@ stop_dev
 
 echo "▶ 경쟁 상황 테스트"
 node race.test.mjs
+
+echo "▶ 포트원 결제 테스트 (가짜 포트원 응답)"
+node pay.test.mjs

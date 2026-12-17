@@ -87,3 +87,4 @@ GitHub에서 파일을 고쳐 Commit 하면 Cloudflare가 자동으로 다시 �
 
 - 로컬 테스트: `tests/README.md` (운영과 무관한 가짜 로컬 DB)
 - 배포 전 백업 · 배포 후 복구: `docs/deploy-backup-restore.md`
+- 포트원 결제창 연동(테스트 모드) 설정: `docs/portone-setup.md`

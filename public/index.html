@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/i18n.js?v=1"></script>
+<script src="/pay.js?v=1"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FeedUp Golf</title>
 <meta name="theme-color" content="#ffffff">
@@ -1393,9 +1394,9 @@ function subCard(){
     return h;
   }
   if(v.requested){const rp=(b.plans||[]).find(x=>x.id===v.requested.plan);h+='<p style="margin:10px 0 0;font-size:14px">신청한 요금제: <b>'+esc(rp?rp.name:'')+'</b> ('+won(rp&&rp.price)+')<br><span class="muted" style="font-size:13px">관리자가 확인한 뒤 입금 안내를 드리고, 입금이 확인되면 이용이 시작돼요.</span></p><button class="btn ghost sm" data-act="plancancel" style="margin-top:10px">신청 취소</button>';}
-  const plans=(b.plans||[]).filter(x=>x.kind==='coach');
-  h+='<div style="margin-top:12px">'+plans.map(x=>'<div class="prow"><span><b>'+esc(x.name.replace('개인 코치 · ',''))+'</b><br><span class="num" style="font-size:15px">'+won(x.price)+'</span><span class="muted" style="font-size:12.5px"> / '+(x.months===12?'1년':'1개월')+'</span></span><button class="rbtn" data-act="planreq" data-v="'+x.id+'"'+(v.requested&&v.requested.plan===x.id?' disabled':'')+'>'+(v.ok&&v.plan===x.id?'연장 신청':'신청')+'</button></div>').join('')+'</div>';
-  h+='<p class="muted" style="font-size:12.5px;margin:10px 0 0">앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드려요. 아카데미(프로 여러 명)는 아래 아카데미에서 만들어 주세요.</p></div>';
+  const plans=(b.plans||[]).filter(x=>x.kind==='coach'),pay=!!(S.pay&&S.pay.enabled);
+  h+='<div style="margin-top:12px">'+plans.map(x=>'<div class="prow"><span><b>'+esc(x.name.replace('개인 코치 · ',''))+'</b><br><span class="num" style="font-size:15px">'+won(x.price)+'</span><span class="muted" style="font-size:12.5px"> / '+(x.months===12?'1년':'1개월')+'</span></span>'+(pay?'<button class="rbtn" data-act="paynow" data-v="'+x.id+'">'+(v.ok&&v.plan===x.id?'연장 결제':'결제')+'</button>':'<button class="rbtn" data-act="planreq" data-v="'+x.id+'"'+(v.requested&&v.requested.plan===x.id?' disabled':'')+'>'+(v.ok&&v.plan===x.id?'연장 신청':'신청')+'</button>')+'</div>').join('')+'</div>';
+  h+='<p class="muted" style="font-size:12.5px;margin:10px 0 0">'+(pay?(S.pay.test?'<b>테스트 결제</b>예요. 관리자에게만 보이고 실제로 출금되지 않아요. ':'카드로 결제하면 바로 이용이 시작되고, 남은 기간이 있으면 그 뒤로 연장돼요. '):'앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드려요. ')+'아카데미(프로 여러 명)는 아래 아카데미에서 만들어 주세요.</p></div>';
   return h;
 }
 function academyCard(){
@@ -2116,6 +2117,8 @@ document.addEventListener('click',async e=>{
     case'join':await join();break;
     case'planreq':{const pl=((Store.billing||{}).plans||[]).find(x=>x.id===v);if(!pl)break;
       ask(pl.name+' ('+won(pl.price)+')을 신청할까요? 관리자가 확인한 뒤 입금 안내를 드려요. 지금 결제되지 않아요.','신청',async()=>{try{await API.req('/billing/request',{method:'POST',body:{plan:v}});await Store.load();toast('신청했어요. 관리자 확인 후 안내드릴게요.');}catch(err){toast(err.message);}render();});break;}
+    case'paynow':{const pl=((Store.billing||{}).plans||[]).find(x=>x.id===v);if(!pl)break;
+      ask(pl.name+' '+won(pl.price)+'을 결제할까요?'+(S.pay&&S.pay.test?' (테스트 결제, 실제 출금 없음)':''),'결제',async()=>{try{const r=await FeedupPay.start(v);if(r){await Store.load();toast('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}catch(err){toast(err.message);}render();});break;}
     case'plancancel':try{await API.req('/billing/request',{method:'POST',body:{cancel:true,plan:((Store.billing||{}).sub||{}).requested?Store.billing.sub.requested.plan:''}});await Store.load();toast('신청을 취소했어요.');}catch(err){toast(err.message);}render();break;
     case'accreate':{const n=(S.drafts.acname||'').trim();if(!n){toast('아카데미 이름을 적어 주세요.');break;}
       ask('"'+n+'" 아카데미를 만들까요? 내가 대표가 되고, 대표 포함 프로 4명까지 함께할 수 있어요.','만들기',async()=>{try{await API.req('/academy/create',{method:'POST',body:{name:n}});delete S.drafts.acname;await Store.load();toast('아카데미를 만들었어요. 아카데미 관리에서 프로 초대 코드를 보낼 수 있어요.');}catch(err){toast(err.message);}render();});break;}
@@ -2181,6 +2184,7 @@ async function boot(){
     const j=await API.req('/me');
     USER=j.user;ME=j.me;S.admin=!!j.admin;
     await Store.load();
+    if(window.FeedupPay){S.pay=await FeedupPay.config();const pr=await FeedupPay.resume();if(pr){if(pr.error)toast(pr.error);else{await Store.load();toast('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}}
   }catch(e){
     if(e.status!==401)toast(e.message||'서버에 연결하지 못했어요.');
     USER=null;

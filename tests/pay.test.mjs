@@ -1,0 +1,241 @@
+// 포트원 결제 연동 테스트. 포트원 서버는 이 파일 안의 가짜 응답으로 대신해요(실제 포트원·운영 DB 에 연결하지 않음).
+// 설정값(상점 ID·API 비밀·웹훅 비밀)도 실행할 때마다 무작위로 만들어요.
+import { getPlatformProxy } from 'wrangler';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+const HERE = fileURLToPath(new URL('.', import.meta.url));
+const SRC = process.env.SRC || fileURLToPath(new URL('../src', import.meta.url));
+const { onRequest } = await import(pathToFileURL(SRC + '/api.js').href);
+const { PLANS, planEnd, addDays, kstDay } = await import(pathToFileURL(SRC + '/billing.js').href);
+const { env, dispose } = await getPlatformProxy({ configPath: HERE + 'wrangler.test.jsonc', persist: { path: HERE + '.state/pay/v3' } });
+
+const rnd = (n) => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString('hex');
+const PW = 'pw-' + crypto.randomUUID();
+const RUN = Date.now().toString(36);
+const WH_RAW = crypto.getRandomValues(new Uint8Array(24));
+const CFG = {
+  PORTONE_STORE_ID: 'store-' + rnd(4), PORTONE_CHANNEL_KEY: 'channel-key-' + rnd(4),
+  PORTONE_API_SECRET: rnd(16), PORTONE_WEBHOOK_SECRET: 'whsec_' + Buffer.from(WH_RAW).toString('base64'),
+};
+let hookBatch = null;
+const DB = {
+  prepare: (sql) => env.DB.prepare(sql),
+  async batch(stmts) { if (hookBatch) { const f = hookBatch; hookBatch = null; await f(); } return env.DB.batch(stmts); },
+};
+const ADMINS = 'admin@test.local,admin2@test.local';
+let E = { DB, MEDIA: env.MEDIA, ADMIN_EMAILS: ADMINS, ...CFG };
+
+/* ----- 가짜 포트원 서버 (fetch 가로채기) ----- */
+const PG = new Map(); // paymentId → 결제 건
+let pgCalls = 0;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init = {}) => {
+  const u = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  if (u.host !== 'api.portone.io') return realFetch(input, init);
+  pgCalls++;
+  const auth = (init.headers && (init.headers.Authorization || init.headers.authorization)) || '';
+  if (auth !== 'PortOne ' + CFG.PORTONE_API_SECRET) return new Response(JSON.stringify({ type: 'UNAUTHORIZED' }), { status: 401 });
+  const m = u.pathname.match(/^\/payments\/([^/]+)$/);
+  if (!m || u.searchParams.get('storeId') !== CFG.PORTONE_STORE_ID) return new Response('{}', { status: 400 });
+  const p = PG.get(decodeURIComponent(m[1]));
+  return p ? new Response(JSON.stringify(p), { status: 200 }) : new Response(JSON.stringify({ type: 'PAYMENT_NOT_FOUND' }), { status: 404 });
+};
+const paid = (id, amount, over = {}) => PG.set(id, {
+  status: 'PAID', id, transactionId: 'tx' + rnd(6), merchantId: 'm', storeId: CFG.PORTONE_STORE_ID,
+  channel: { type: 'TEST', pgProvider: 'TOSSPAYMENTS', pgMerchantId: 'tosstest' }, orderName: 'x',
+  amount: { total: amount, taxFree: 0, discount: 0, paid: amount, cancelled: 0, cancelledTaxFree: 0 }, currency: 'KRW',
+  paidAt: new Date().toISOString(), ...over,
+});
+
+/* ----- 웹훅 서명 (Standard Webhooks) ----- */
+async function signed(body, tsOff = 0, secretRaw = WH_RAW) {
+  const id = 'msg_' + rnd(6), ts = String(Math.floor(Date.now() / 1000) + tsOff);
+  const key = await crypto.subtle.importKey('raw', secretRaw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(id + '.' + ts + '.' + body))).toString('base64');
+  return { 'webhook-id': id, 'webhook-timestamp': ts, 'webhook-signature': 'v1,' + sig };
+}
+async function hook(type, paymentId, opt = {}) {
+  const body = JSON.stringify({ type, timestamp: new Date().toISOString(), data: { paymentId, storeId: opt.storeId || CFG.PORTONE_STORE_ID, transactionId: 'tx' } });
+  const h = new Headers({ 'content-type': 'application/json', ...(opt.headers || (await signed(body, opt.tsOff || 0, opt.secret))) });
+  const r = await onRequest({ request: new Request('https://feedup.test/api/pay/webhook', { method: 'POST', headers: h, body }), env: E, params: { path: ['pay', 'webhook'] } });
+  return { s: r.status, j: await r.json().catch(() => ({})) };
+}
+
+let pass = 0, failN = 0;
+const ok = (c, m) => { if (c) pass++; else { failN++; console.log('FAIL', m); } };
+let ipn = 1;
+async function call(sess, path, body, method) {
+  const h = new Headers({ 'cf-connecting-ip': sess.ip });
+  if (body) h.set('content-type', 'application/json');
+  if (sess.cookie) h.set('cookie', sess.cookie);
+  const req = new Request('https://feedup.test/api' + path, { method: method || (body ? 'POST' : 'GET'), headers: h, body: body ? JSON.stringify(body) : undefined });
+  const r = await onRequest({ request: req, env: E, params: { path: path.split('?')[0].split('/').filter(Boolean) } });
+  const sc = r.headers.get('set-cookie'); if (sc) { const m = sc.match(/fu_sess=([^;]*)/); if (m) sess.cookie = 'fu_sess=' + m[1]; }
+  let j = {}; try { j = await r.json(); } catch {}
+  return { s: r.status, j };
+}
+async function user(name, email) {
+  const s = { ip: '10.60.' + Math.floor(ipn / 250) + '.' + (ipn++ % 250) };
+  const r = await call(s, '/auth/signup', { email: email || name.toLowerCase() + ipn + RUN + '@pay.local', password: PW, name, space: 'academy', agree: { terms: 1, privacy: 1, overseas: 1, age: '14+' } });
+  if (r.s !== 200) throw new Error('signup ' + JSON.stringify(r.j));
+  s.me = r.j.me; await call(s, '/code', { sport: 'golf' }); return s;
+}
+const q = async (sql, ...b) => ((await env.DB.prepare(sql).bind(...b).all()).results || []);
+const sub = async (subject) => { const r = await q("SELECT data FROM docs WHERE col='subs' AND id=?", subject); return r[0] ? JSON.parse(r[0].data) : null; };
+const payRows = async (subject) => q("SELECT id, data FROM docs WHERE col='payments' AND json_extract(data,'$.subject')=?", subject);
+const today = kstDay();
+
+const admin = await user('Admin', 'admin@test.local');
+const admin2 = await user('Admin2', 'admin2@test.local');
+const coach = await user('Coach');
+
+/* P1. 설정이 없으면 결제 기능 꺼짐 (지금 운영 상태) */
+{
+  const save = E; E = { DB, MEDIA: env.MEDIA, ADMIN_EMAILS: ADMINS };
+  const c = await call(admin, '/pay/config');
+  ok(c.s === 200 && c.j.enabled === false, 'P1 no PortOne settings → payment disabled even for admin');
+  ok((await call(admin, '/pay/prepare', { plan: 'c20m' })).s === 403, 'P1 prepare blocked without settings');
+  const w = await hook('Transaction.Paid', 'fuxxxxxxxx');
+  ok(w.s === 503, 'P1 webhook refused without secret (' + w.s + ')');
+  E = save;
+}
+/* P2. 테스트 모드: 관리자에게만 결제 버튼 */
+{
+  const a = await call(admin, '/pay/config'), c = await call(coach, '/pay/config');
+  ok(a.j.enabled === true && a.j.test === true, 'P2 admin sees test payment');
+  ok(c.j.enabled === false, 'P2 normal coach does not see payment in test mode');
+  ok((await call(coach, '/pay/prepare', { plan: 'c20m' })).s === 403, 'P2 normal coach cannot prepare in test mode');
+}
+/* P3~P7. 개인 코치 요금제 결제 → 즉시 활성, 중복 없음, 연장 */
+const S1 = 'c_' + admin.me;
+let first;
+{
+  const pr = await call(admin, '/pay/prepare', { plan: 'c20m', totalAmount: 1, amount: 1 });
+  first = pr.j.paymentId;
+  ok(pr.s === 200 && pr.j.totalAmount === 50000 && pr.j.currency === 'KRW' && pr.j.storeId === CFG.PORTONE_STORE_ID && /^fu[a-z0-9]+$/.test(first), 'P3 server sets amount 50,000 (client amount ignored)');
+  ok(!JSON.stringify(pr.j).includes(CFG.PORTONE_API_SECRET), 'P3 API secret never sent to browser');
+  ok((await call(admin, '/pay/prepare', { plan: 'zzz' })).s === 400, 'P3 unknown plan rejected');
+  ok((await call(admin, '/pay/prepare', { plan: 'a20m' })).s === 403, 'P3 academy plan needs academy owner');
+
+  const c0 = await call(admin, '/pay/complete', { paymentId: first });
+  ok(c0.s === 404 && !(await sub(S1)), 'P4 complete before payment → not found, no subscription');
+
+  paid(first, 50000);
+  const c1 = await call(admin, '/pay/complete', { paymentId: first });
+  const s1 = await sub(S1);
+  ok(c1.s === 200 && c1.j.state === 'paid' && c1.j.sub && c1.j.sub.ok, 'P5 paid → subscription active immediately');
+  ok(s1 && s1.plan === 'c20m' && s1.start === today && s1.end === planEnd(today, 1), 'P5 period today ~ +1 month (' + (s1 && s1.start + '~' + s1.end) + ')');
+  const rows = await payRows(S1);
+  ok(rows.length === 1 && JSON.parse(rows[0].data).test === true && JSON.parse(rows[0].data).method === 'portone', 'P5 one test payment record');
+  const ab = await call(admin, '/admin/billing');
+  ok(ab.s === 200 && ab.j.totals && ab.j.totals.paidTotal === 0, 'P5 test payment excluded from revenue (' + (ab.j.totals && ab.j.totals.paidTotal) + ')');
+  const st = (await call(admin, '/state')).j;
+  ok(st.billing && st.billing.enforce === false, 'P5 enforce stays OFF after payment');
+
+  const c2 = await call(admin, '/pay/complete', { paymentId: first });
+  const w2 = await hook('Transaction.Paid', first);
+  ok(c2.s === 200 && w2.s === 200 && (await payRows(S1)).length === 1 && (await sub(S1)).end === s1.end, 'P6 repeated complete + webhook → applied once');
+
+  // P7 남은 기간이 있을 때 연장: 시작일 유지, 만료일만 뒤로 (이용 끊김 없음)
+  const pr2 = await call(admin, '/pay/prepare', { plan: 'c40y' });
+  paid(pr2.j.paymentId, 500000);
+  const c3 = await call(admin, '/pay/complete', { paymentId: pr2.j.paymentId });
+  const s2 = await sub(S1);
+  ok(c3.s === 200 && c3.j.sub.ok && s2.plan === 'c40y' && s2.start === today && s2.end === planEnd(addDays(s1.end, 1), 12), 'P7 renewal extends end, keeps access (' + s2.start + '~' + s2.end + ')');
+}
+/* P8~P10. 금액·채널·상점 불일치 → 적용 안 함 */
+{
+  const before = JSON.stringify(await sub(S1));
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 100);
+  const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  ok(r.s === 409 && JSON.stringify(await sub(S1)) === before, 'P8 amount mismatch → rejected, subscription unchanged');
+  const o = await q("SELECT data FROM docs WHERE col='orders' AND id=?", a.j.paymentId);
+  ok(JSON.parse(o[0].data).status === 'mismatch', 'P8 order marked mismatch');
+  const b = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(b.j.paymentId, 50000, { channel: { type: 'LIVE', pgProvider: 'TOSSPAYMENTS', pgMerchantId: 'x' } });
+  ok((await call(admin, '/pay/complete', { paymentId: b.j.paymentId })).s === 409 && JSON.stringify(await sub(S1)) === before, 'P9 LIVE payment rejected in test mode');
+  const c = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(c.j.paymentId, 50000, { currency: 'USD' });
+  ok((await call(admin, '/pay/complete', { paymentId: c.j.paymentId })).s === 409, 'P9 currency mismatch rejected');
+  const d = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(d.j.paymentId, 50000, { storeId: 'other-store' });
+  ok((await call(admin, '/pay/complete', { paymentId: d.j.paymentId })).s === 409 && JSON.stringify(await sub(S1)) === before, 'P10 other store rejected');
+  const e = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(e.j.paymentId, 50000, { status: 'READY' });
+  const re = await call(admin, '/pay/complete', { paymentId: e.j.paymentId });
+  ok(re.s === 200 && re.j.state === 'ready' && JSON.stringify(await sub(S1)) === before, 'P10 unpaid (READY) not applied');
+}
+/* P11. 결제창 완료·웹훅 동시 도착 → 정확히 한 번 */
+{
+  const s0 = await sub(S1);
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const rs = await Promise.all([call(admin, '/pay/complete', { paymentId: a.j.paymentId }), hook('Transaction.Paid', a.j.paymentId), call(admin, '/pay/complete', { paymentId: a.j.paymentId }), hook('Transaction.Paid', a.j.paymentId)]);
+  const s1 = await sub(S1);
+  const n = (await payRows(S1)).filter((r) => JSON.parse(r.data).paymentId === a.j.paymentId).length;
+  ok(rs.every((r) => r.s === 200) && n === 1 && s1.end === planEnd(addDays(s0.end, 1), 1), 'P11 concurrent complete/webhook applied once (' + rs.map((r) => r.s) + ', rows ' + n + ')');
+}
+/* P12. 웹훅 서명 확인 */
+{
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const s0 = JSON.stringify(await sub(S1));
+  ok((await hook('Transaction.Paid', a.j.paymentId, { secret: crypto.getRandomValues(new Uint8Array(24)) })).s === 401, 'P12 wrong signature → 401');
+  ok((await hook('Transaction.Paid', a.j.paymentId, { tsOff: -600 })).s === 401, 'P12 old timestamp (10 min) → 401');
+  ok((await hook('Transaction.Paid', a.j.paymentId, { headers: {} })).s === 401, 'P12 missing headers → 401');
+  ok(JSON.stringify(await sub(S1)) === s0, 'P12 nothing applied by bad webhooks');
+  ok((await hook('Transaction.Paid', a.j.paymentId, { storeId: 'other' })).j.ignored === true, 'P12 other store webhook ignored');
+  const g = await hook('Transaction.Paid', a.j.paymentId);
+  ok(g.s === 200 && g.j.state === 'paid' && JSON.stringify(await sub(S1)) !== s0, 'P12 valid webhook alone applies payment');
+  ok((await hook('Transaction.Paid', 'fu' + rnd(6))).j.ignored === true, 'P12 unknown order ignored');
+}
+/* P13. 포트원 콘솔에서 취소 → 기록만 취소 표시, 매출 제외 (구독 중지는 관리자 판단) */
+{
+  const s0 = JSON.stringify(await sub(S1));
+  PG.set(first, { ...PG.get(first), status: 'CANCELLED' });
+  const w = await hook('Transaction.Cancelled', first);
+  const row = JSON.parse((await q("SELECT data FROM docs WHERE col='payments' AND id=?", 'pay' + first))[0].data);
+  ok(w.s === 200 && row.cancelled === 'CANCELLED' && JSON.stringify(await sub(S1)) === s0, 'P13 cancel marks record, subscription untouched');
+}
+/* P14. 다른 사람 주문 확인 불가, /docs 로 결제 기록 쓰기 불가 */
+{
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  ok((await call(coach, '/pay/complete', { paymentId: a.j.paymentId })).s === 404, 'P14 other user cannot complete my order');
+  ok((await call(coach, '/pay/complete', { paymentId: '../x' })).s === 400, 'P14 bad paymentId rejected');
+  ok((await call(coach, '/docs', { op: 'set', col: 'payments', id: 'payfuhack', data: { subject: 'c_' + coach.me, amount: 1 } })).s >= 400, 'P14 cannot write payments via /docs');
+  ok((await call(coach, '/docs', { op: 'set', col: 'orders', id: 'fuhack', data: { status: 'paid' } })).s >= 400, 'P14 cannot write orders via /docs');
+}
+/* P15. 아카데미 요금제 (대표만) */
+{
+  const ac = await call(admin2, '/academy/create', { name: '결제테스트' + RUN });
+  ok((await call(admin2, '/pay/prepare', { plan: 'c20m' })).s === 409, 'P15 academy owner cannot buy coach plan');
+  const a = await call(admin2, '/pay/prepare', { plan: 'a40m' });
+  ok(a.s === 200 && a.j.totalAmount === 120000, 'P15 academy plan amount 120,000');
+  paid(a.j.paymentId, 120000);
+  const r = await call(admin2, '/pay/complete', { paymentId: a.j.paymentId });
+  const s = await sub('a_' + ac.j.id);
+  ok(r.s === 200 && s && s.plan === 'a40m' && s.status === 'active', 'P15 academy subscription active');
+  const ov = await call(admin2, '/academy');
+  ok(ov.s === 200 && ov.j.sub && ov.j.sub.ok, 'P15 academy dashboard shows active plan');
+}
+/* P16. 저장 직전 구독이 바뀌어도(동시 수정) 기록 하나로 다시 시도해 적용 */
+{
+  const s0 = await sub(S1);
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  hookBatch = async () => { await env.DB.prepare("UPDATE docs SET data=json_set(data,'$.note','admin-edit') WHERE col='subs' AND id=?").bind(S1).run(); };
+  const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  const s1 = await sub(S1);
+  const n = (await payRows(S1)).filter((x) => JSON.parse(x.data).paymentId === a.j.paymentId).length;
+  ok(r.s === 200 && n === 1 && s1.note === 'admin-edit' && s1.end === planEnd(addDays(s0.end, 1), 1), 'P16 retry after concurrent edit: applied once, edit kept');
+}
+/* P17. 관리자 승인 연장도 이용이 끊기지 않음 (기존 버그 수정 확인) */
+{
+  const c = await user('Renew');
+  const subj = 'c_' + c.me;
+  await call(admin, '/admin/billing/sub', { subject: subj, action: 'set', plan: 'c20m', start: today, end: planEnd(today, 1) });
+  const before = await sub(subj);
+  const r = await call(admin, '/admin/billing/sub', { subject: subj, action: 'approve', plan: 'c20m' });
+  const after = await sub(subj);
+  ok(r.s === 200 && r.j.sub.ok === true && after.start === before.start && after.end === planEnd(addDays(before.end, 1), 1), 'P17 admin renewal keeps access (' + (r.j.sub && r.j.sub.state) + ')');
+}
+ok(pgCalls > 0, 'mock PortOne server was used');
+const sys = await q("SELECT id FROM docs WHERE col='sys' AND id='billing'");
+ok(sys.length === 0, 'enforce switch never written by payment flow');
+
+console.log(`\n결제 테스트 결과: 통과 ${pass} / 실패 ${failN}`);
+globalThis.fetch = realFetch;
+await dispose();
+process.exit(failN ? 1 : 0);

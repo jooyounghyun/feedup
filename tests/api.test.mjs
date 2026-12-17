@@ -130,7 +130,8 @@ for (let i = 0; i < 22; i++) players.push(await user('P' + i));
   await call(coach, '/billing/request', { plan: 'c20y' });
   const before = ap2.j.sub.end;
   const ap3 = await call(admin, '/admin/billing/sub', { subject: 'c_' + coach.me, action: 'approve' });
-  ok(ap3.j.sub.state === 'scheduled' || ap3.j.sub.start > before, 'renewal starts day after current end: ' + ap3.j.sub.start + ' (prev end ' + before + ')');
+  // 남은 기간이 있으면 시작일은 그대로, 만료일만 1년 뒤로 → 연장해도 이용이 끊기지 않음
+  ok(ap3.j.sub.ok === true && ap3.j.sub.start === ap2.j.sub.start && ap3.j.sub.end > before && ap3.j.sub.limit === 20, 'renewal keeps access and extends end: ' + ap3.j.sub.state + ' ' + ap3.j.sub.start + '~' + ap3.j.sub.end + ' (prev end ' + before + ')');
   // 원래대로 c40m 현재 기간
   await call(admin, '/admin/billing/sub', { subject: 'c_' + coach.me, action: 'set', plan: 'c40m', start: ap2.j.sub.start, end: ap2.j.sub.end });
   // 입금 기록
