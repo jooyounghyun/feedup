@@ -482,8 +482,9 @@ export function makeBilling(h) {
     golf.forEach((l) => { const t = l.status === 'active' ? activeBy : pendingBy; (t[l.coachId] = t[l.coachId] || new Set()).add(l.playerId); });
     const paidOf = (subject) => pays.filter((p) => p.subject === subject);
     const month = today.slice(0, 7);
-    // 테스트 결제·취소된 결제는 실제 매출에서 빼요
-    const sumPaid = (L, m) => L.filter((p) => !p.test && !p.cancelled && (!m || String(p.date).slice(0, 7) === m)).reduce((a, p) => a + (+p.amount || 0), 0);
+    // 테스트 결제는 실제 매출에서 빼고, 취소·부분 취소는 취소 금액만큼 빼요
+    const net = (p) => (+p.amount || 0) - (p.cancelled ? (p.cancelledAmount != null ? +p.cancelledAmount || 0 : +p.amount || 0) : 0);
+    const sumPaid = (L, m) => L.filter((p) => !p.test && (!m || String(p.date).slice(0, 7) === m)).reduce((a, p) => a + net(p), 0);
     const proOf = (uid) => { const m = M[uid]; return m && m.status === 'active' && A[m.academyId] ? m.academyId : null; };
     // 개인 코치: 코치 기능을 켰거나 선수 연결이 있는 회원 중 아카데미 소속 프로가 아닌 사람
     const coaches = Object.keys(email).filter((uid) => { const p = P[uid] || {}; return (p.coach || (p.coaches && p.coaches.golf) || activeBy[uid] || pendingBy[uid]) && !proOf(uid); }).map((uid) => {

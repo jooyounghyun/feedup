@@ -65,10 +65,14 @@ export function makePay(h) {
     if (p.id !== paymentId || p.storeId !== cfg.storeId) return { code: 409, error: '결제 정보가 맞지 않아요.' };
     const pid = 'pay' + paymentId;
     if (p.status === 'CANCELLED' || p.status === 'PARTIAL_CANCELLED') {
-      // 환불은 포트원 콘솔에서. 여기서는 기록만 표시하고 구독 중지는 관리자가 판단해요
+      // 환불은 포트원 콘솔에서. 여기서는 기록에 취소 상태·취소 금액만 표시하고, 구독 중지는 관리자가 판단해요
+      const cAmt = p.status === 'CANCELLED' ? order.amount : Math.max(0, Math.min(order.amount, +(p.amount && p.amount.cancelled) || 0));
+      // 아직 적용 전이면 "취소된 결제" 기록을 먼저 남겨, 늦게 도착한 결제 완료 처리가 구독을 늘리지 못하게 해요
+      await env.DB.prepare('INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES(?,?,NULL,NULL,NULL,?,?) ON CONFLICT(col,id) DO NOTHING')
+        .bind('payments', pid, JSON.stringify({ ...payRow(order, paymentId, p), applied: false, cancelled: p.status, cancelledAmount: cAmt, cancelledAt: Date.now() }), Date.now()).run();
       const row = await getDoc(env, 'payments', pid);
-      if (row && !row.cancelled) await putDoc(env, 'payments', pid, { ...row, cancelled: p.status, cancelledAt: Date.now() }, {});
-      await putDoc(env, 'orders', paymentId, { ...order, status: 'cancelled' }, { owner: order.by });
+      if (row && (row.cancelled !== p.status || row.cancelledAmount !== cAmt)) await putDoc(env, 'payments', pid, { ...row, cancelled: p.status, cancelledAmount: cAmt, cancelledAt: Date.now() }, {});
+      await putDoc(env, 'orders', paymentId, { ...order, status: p.status === 'CANCELLED' ? 'cancelled' : 'partial_cancelled' }, { owner: order.by });
       return { code: 200, state: 'cancelled' };
     }
     if (p.status !== 'PAID') return { code: 200, state: String(p.status || 'unknown').toLowerCase() };
@@ -85,31 +89,36 @@ export function makePay(h) {
     return r;
   }
 
+  function payRow(order, paymentId, p) {
+    return { subject: order.subject, amount: order.amount, date: kstDay(Date.parse(p.paidAt) || Date.now()), plan: order.plan, method: 'portone', test: !!order.test,
+      memo: order.test ? '포트원 테스트 결제' : '포트원 결제', paymentId, txId: str(p.transactionId, 80), at: Date.now(), by: 'portone' };
+  }
+
+  // 구독 연장과 결제 기록을 한 트랜잭션(batch)으로: 둘 다 되거나 둘 다 안 돼요
+  //   1) 이 결제 기록이 아직 없고 구독이 읽은 그대로일 때만 구독 연장
+  //   2) 구독이 방금 만든 값일 때만 결제 기록 추가
   async function apply(env, order, paymentId, p) {
     const plan = PLANS[order.plan], subject = order.subject, pid = 'pay' + paymentId;
     const meta = subject.startsWith('c_') ? { owner: subject.slice(2) } : { coach: subject.slice(2) };
-    const ins = (col, id, data, m) => env.DB.prepare('INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(col,id) DO NOTHING')
-      .bind(col, id, m.owner || null, m.player || null, m.coach || null, JSON.stringify(data), Date.now());
+    const ch = (x) => (x && x.meta && x.meta.changes) || 0;
     for (let i = 0; i < 5; i++) {
-      await ins('subs', subject, { subject, status: 'none', history: [] }, meta).run();
+      await env.DB.prepare('INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES(?,?,?,NULL,?,?,?) ON CONFLICT(col,id) DO NOTHING')
+        .bind('subs', subject, meta.owner || null, meta.coach || null, JSON.stringify({ subject, status: 'none', history: [] }), Date.now()).run();
       const raw = (await env.DB.prepare("SELECT data FROM docs WHERE col='subs' AND id=?").bind(subject).first()).data;
       const cur = JSON.parse(raw), today = kstDay();
       const ext = extend(cur, plan, today);
-      const applyId = 'ap' + rand(8);
-      const next = { ...cur, ...ext, status: 'active', requested: null, updatedAt: Date.now(),
-        history: [...(cur.history || []).slice(-49), { what: 'paid', plan: plan.id, start: ext.start, end: ext.end, paymentId, at: Date.now(), by: 'portone' }] };
-      const pay = { subject, amount: order.amount, date: kstDay(Date.parse(p.paidAt) || Date.now()), plan: plan.id, method: 'portone', test: !!order.test,
-        memo: order.test ? '포트원 테스트 결제' : '포트원 결제', paymentId, txId: str(p.transactionId, 80), at: Date.now(), by: 'portone', applyId };
+      const next = JSON.stringify({ ...cur, ...ext, status: 'active', requested: null, updatedAt: Date.now(),
+        history: [...(cur.history || []).slice(-49), { what: 'paid', plan: plan.id, start: ext.start, end: ext.end, paymentId, at: Date.now(), by: 'portone' }] });
       const res = await env.DB.batch([
-        ins('payments', pid, pay, {}),
-        env.DB.prepare("UPDATE docs SET data=?, owner=?, coach=?, updated=? WHERE col='subs' AND id=? AND data=? AND EXISTS (SELECT 1 FROM docs WHERE col='payments' AND id=? AND json_extract(data,'$.applyId')=?)")
-          .bind(JSON.stringify(next), meta.owner || null, meta.coach || null, Date.now(), subject, raw, pid, applyId),
+        env.DB.prepare("UPDATE docs SET data=?, owner=?, coach=?, updated=? WHERE col='subs' AND id=? AND data=? AND NOT EXISTS (SELECT 1 FROM docs WHERE col='payments' AND id=?)")
+          .bind(next, meta.owner || null, meta.coach || null, Date.now(), subject, raw, pid),
+        env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) SELECT 'payments',?,NULL,NULL,NULL,?,? WHERE EXISTS (SELECT 1 FROM docs WHERE col='subs' AND id=? AND data=?) ON CONFLICT(col,id) DO NOTHING")
+          .bind(pid, JSON.stringify({ ...payRow(order, paymentId, p), applied: true }), Date.now(), subject, next),
       ]);
-      const ch = (x) => (x && x.meta && x.meta.changes) || 0;
-      if (ch(res[0]) && ch(res[1])) return { code: 200, state: 'paid', sub: subView(next, today) };
-      if (!ch(res[0])) return { code: 200, state: 'paid', already: true, sub: subView(await getDoc(env, 'subs', subject), today) }; // 이미 적용됨
-      // 기록은 들어갔는데 그 사이 구독이 바뀜 → 이번 기록만 지우고 다시 시도
-      await env.DB.prepare("DELETE FROM docs WHERE col='payments' AND id=? AND json_extract(data,'$.applyId')=?").bind(pid, applyId).run();
+      if (ch(res[0]) && ch(res[1])) return { code: 200, state: 'paid', sub: subView(JSON.parse(next), today) };
+      const row = await getDoc(env, 'payments', pid);
+      if (row) return { code: 200, state: row.cancelled ? 'cancelled' : 'paid', already: true, sub: subView(await getDoc(env, 'subs', subject), today) }; // 이미 처리됨
+      // 그 사이 구독이 바뀜 → 아무것도 저장되지 않았으니 다시 읽고 시도
     }
     return { code: 409, error: '구독 적용이 잠시 막혔어요. 잠시 뒤 다시 확인해 주세요.' };
   }

@@ -231,6 +231,81 @@ let first;
   const after = await sub(subj);
   ok(r.s === 200 && r.j.sub.ok === true && after.start === before.start && after.end === planEnd(addDays(before.end, 1), 1), 'P17 admin renewal keeps access (' + (r.j.sub && r.j.sub.state) + ')');
 }
+/* P18. 결제 처리 중 취소가 먼저 도착 → 늦게 끝난 결제 처리가 구독을 늘리지 않음 */
+{
+  const s0 = JSON.stringify(await sub(S1));
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  hookBatch = async () => { PG.set(a.j.paymentId, { ...PG.get(a.j.paymentId), status: 'CANCELLED', amount: { ...PG.get(a.j.paymentId).amount, cancelled: 50000 } }); await hook('Transaction.Cancelled', a.j.paymentId); };
+  const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  const row = JSON.parse((await q("SELECT data FROM docs WHERE col='payments' AND id=?", 'pay' + a.j.paymentId))[0].data);
+  ok(r.s === 200 && r.j.state === 'cancelled' && JSON.stringify(await sub(S1)) === s0, 'P18 cancel first → subscription not extended (' + r.j.state + ')');
+  ok(row.cancelled === 'CANCELLED' && row.applied === false && row.cancelledAmount === 50000, 'P18 cancelled marker recorded');
+  ok((await call(admin, '/pay/complete', { paymentId: a.j.paymentId })).j.state === 'cancelled' && JSON.stringify(await sub(S1)) === s0, 'P18 later checks stay cancelled');
+}
+/* P19. 부분 취소 → 취소 금액 기록, 두 번째 부분 취소도 반영, 구독은 관리자 판단(그대로) */
+{
+  const a = await call(admin, '/pay/prepare', { plan: 'c20y' }); paid(a.j.paymentId, 400000);
+  await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  const s0 = JSON.stringify(await sub(S1));
+  const rowOf = async () => JSON.parse((await q("SELECT data FROM docs WHERE col='payments' AND id=?", 'pay' + a.j.paymentId))[0].data);
+  PG.set(a.j.paymentId, { ...PG.get(a.j.paymentId), status: 'PARTIAL_CANCELLED', amount: { ...PG.get(a.j.paymentId).amount, cancelled: 100000 } });
+  await hook('Transaction.PartialCancelled', a.j.paymentId);
+  let row = await rowOf();
+  ok(row.cancelled === 'PARTIAL_CANCELLED' && row.cancelledAmount === 100000 && row.applied === true, 'P19 partial cancel 100,000 recorded');
+  PG.set(a.j.paymentId, { ...PG.get(a.j.paymentId), amount: { ...PG.get(a.j.paymentId).amount, cancelled: 250000 } });
+  await hook('Transaction.PartialCancelled', a.j.paymentId);
+  row = await rowOf();
+  ok(row.cancelledAmount === 250000, 'P19 second partial cancel updates amount (' + row.cancelledAmount + ')');
+  PG.set(a.j.paymentId, { ...PG.get(a.j.paymentId), status: 'CANCELLED', amount: { ...PG.get(a.j.paymentId).amount, cancelled: 400000 } });
+  await hook('Transaction.Cancelled', a.j.paymentId);
+  row = await rowOf();
+  ok(row.cancelled === 'CANCELLED' && row.cancelledAmount === 400000 && JSON.stringify(await sub(S1)) === s0, 'P19 full cancel after partial; subscription untouched');
+  const o = JSON.parse((await q("SELECT data FROM docs WHERE col='orders' AND id=?", a.j.paymentId))[0].data);
+  ok(o.status === 'cancelled', 'P19 order status cancelled');
+}
+/* P20. 실결제 기록의 매출 = 결제액 - 취소액 (테스트 결제는 제외) */
+{
+  const before = (await call(admin, '/admin/billing')).j.totals.paidTotal;
+  const put = (id, d) => env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES('payments',?,NULL,NULL,NULL,?,?)").bind(id, JSON.stringify(d), Date.now()).run();
+  const base = { subject: S1, date: today, plan: 'c20m', method: 'portone', test: false, at: Date.now(), by: 'portone' };
+  await put('payfulive1' + rnd(3), { ...base, amount: 50000 });
+  await put('payfulive2' + rnd(3), { ...base, amount: 50000, cancelled: 'PARTIAL_CANCELLED', cancelledAmount: 20000 });
+  await put('payfulive3' + rnd(3), { ...base, amount: 50000, cancelled: 'CANCELLED', cancelledAmount: 50000 });
+  const after = (await call(admin, '/admin/billing')).j.totals.paidTotal;
+  ok(after - before === 80000, 'P20 revenue = 50,000 + (50,000-20,000) + 0 = 80,000 (' + (after - before) + ')');
+}
+/* P21. 저장 실패 시 남는 기록 없음: 구독 저장 조건이 계속 어긋나면 결제 기록도 남지 않음 (반쯤 저장된 상태 없음) */
+{
+  const s0 = await sub(S1);
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  let n = 0;
+  const orig = DB.batch;
+  DB.batch = async (stmts) => { n++; await env.DB.prepare("UPDATE docs SET data=json_set(data,'$.touch',?) WHERE col='subs' AND id=?").bind(n, S1).run(); return env.DB.batch(stmts); };
+  const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  DB.batch = orig;
+  const rows = await q("SELECT id FROM docs WHERE col='payments' AND id=?", 'pay' + a.j.paymentId);
+  const s1 = await sub(S1);
+  ok(r.s === 409 && rows.length === 0 && s1.end === s0.end, 'P21 always-conflicting save → no payment record, no extension (' + r.s + ', rows ' + rows.length + ')');
+  const r2 = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  ok(r2.s === 200 && r2.j.state === 'paid' && (await sub(S1)).end === planEnd(addDays(s0.end, 1), 1), 'P21 retry later applies once');
+}
+/* P22. 저장 직후 서버가 멈춘 경우(요청 중단) → "결제 기록만 있고 구독은 안 늘어난" 상태가 남지 않음 */
+{
+  const s0 = await sub(S1);
+  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const orig = DB.batch;
+  DB.batch = async (stmts) => {
+    DB.batch = orig;
+    await env.DB.prepare("UPDATE docs SET data=json_set(data,'$.touch','x') WHERE col='subs' AND id=?").bind(S1).run(); // 그 사이 구독 변경
+    await env.DB.batch(stmts);
+    throw new Error('worker stopped'); // 저장 직후 중단 (정리 단계 실행 못 함)
+  };
+  const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  const rows = await q("SELECT data FROM docs WHERE col='payments' AND id=?", 'pay' + a.j.paymentId);
+  ok(r.s >= 500 && rows.length === 0 && (await sub(S1)).end === s0.end, 'P22 stop after save → no orphan payment record (rows ' + rows.length + ')');
+  const r2 = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  ok(r2.s === 200 && r2.j.state === 'paid' && (await sub(S1)).end === planEnd(addDays(s0.end, 1), 1), 'P22 next check applies once (' + r2.j.state + ')');
+}
 ok(pgCalls > 0, 'mock PortOne server was used');
 const sys = await q("SELECT id FROM docs WHERE col='sys' AND id='billing'");
 ok(sys.length === 0, 'enforce switch never written by payment flow');
