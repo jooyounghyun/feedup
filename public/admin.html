@@ -143,6 +143,7 @@ function render(){
   $('#csv').addEventListener('click',csv);
   loadBilling();
   loadPtFb();
+  loadBiz();
 }
 /* ---------- 구독 · 매출 (결제는 수동 기록, PG 없음) ---------- */
 const won=n=>Number(n||0).toLocaleString('ko-KR')+'원';
@@ -228,6 +229,21 @@ document.addEventListener('change',async e=>{
   if(!confirm(el.checked?'이 코치의 이메일을 직접 확인했다고 표시할까요? (입금 안내 메일 회신 등)':'이메일 확인 표시를 지울까요?')){el.checked=!el.checked;return;}
   try{await bapi('/admin/verify',{id:el.dataset.id,verified:el.checked});await loadBilling();}catch(err){alert(err.message);el.checked=!el.checked;}
 });
+// 사업자·고객센터 정보: 전화·이메일·통신판매업 신고번호를 바꾸면 첫 화면·서비스 소개·약관에 함께 반영돼요 (src/biz.js)
+async function loadBiz(){
+  const box=document.createElement('div');box.id='bizbox';$('#main').appendChild(box);
+  let j;try{j=await bapi('/admin/biz');}catch(e){box.innerHTML='<h2>사업자·고객센터 정보</h2><div class="card empty">불러오지 못했어요: '+esc(e.message)+'</div>';return;}
+  const F=j.fixed,E=j.editable,inp=(k,v,ph)=>'<input id="biz_'+k+'" value="'+esc(v||'')+'" placeholder="'+esc(ph)+'" style="width:100%;height:40px;border:1px solid var(--line);border-radius:10px;padding:0 12px;margin:4px 0 10px;font:inherit">';
+  box.innerHTML='<h2>사업자·고객센터 정보 <small>첫 화면·서비스 소개·약관에 함께 표시</small></h2><div class="card">'+
+    '<div class="muted" style="font-size:13px;line-height:1.7;margin-bottom:12px">상호 '+esc(F.company)+' · 서비스명 '+esc(F.service)+' · 대표자 '+esc(F.ceo)+' · 사업자등록번호 '+esc(F.bizNo)+'<br>'+esc(F.address)+'<br>(사업자등록증 기준 고정값은 개발 코드 src/biz.js 에서만 바꿔요)</div>'+
+    '<b style="font-size:13px">고객센터 전화</b>'+inp('phone',E.phone,'010-0000-0000')+
+    '<b style="font-size:13px">고객센터 이메일</b>'+inp('email',E.email,'name@feedup.kr')+
+    '<b style="font-size:13px">통신판매업 신고번호</b> <span class="muted" style="font-size:12px">발급 전에는 비워 두면 "발급 대기 중 ('+esc(F.mailOrderFiled)+' 신고 접수)"로 표시돼요</span>'+inp('mailOrderNo',E.mailOrderNo,'발급 후 입력 (예: 제2026-용인수지-0000호)')+
+    '<button class="hbtn dark" id="bizsave" type="button">저장</button> <span class="muted" style="font-size:12px">저장 후 1분 안에 모든 화면에 반영돼요.</span></div>';
+  $('#bizsave').onclick=async()=>{const v=k=>$('#biz_'+k).value.trim();
+    if(!confirm('사업자·고객센터 정보를 저장할까요?\n첫 화면·서비스 소개·약관에 바로 표시돼요.'))return;
+    try{await bapi('/admin/biz',{save:true,phone:v('phone'),email:v('email'),mailOrderNo:v('mailOrderNo')});alert('저장했어요.');box.remove();loadBiz();}catch(err){alert(err.message);}};
+}
 async function loadPtFb(){
   const box=document.createElement('div');box.innerHTML='<h2>PT 앱 의견 <small>PT 앱 내 정보 → 의견 보내기</small></h2><div class="tw" id="ptfb"><div class="empty">불러오는 중…</div></div>';$('#main').appendChild(box);
   try{const r=await fetch('/api/admin/ptfeedback',{credentials:'same-origin'});const j=await r.json();const L=j.feedback||[];

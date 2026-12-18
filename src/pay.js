@@ -43,7 +43,7 @@ export function makePay(h) {
     const paymentId = 'fu' + Date.now().toString(36) + rand(6);
     await putDoc(env, 'orders', paymentId, { subject: who.subject, plan: plan.id, amount: plan.price, by: ME, status: 'ready', test: !cfg.live, at: Date.now() }, { owner: ME });
     return J({
-      storeId: cfg.storeId, channelKey: cfg.channelKey, paymentId, orderName: 'FeedUp ' + plan.name,
+      storeId: cfg.storeId, channelKey: cfg.channelKey, paymentId, orderName: 'Feedup ' + plan.name,
       totalAmount: plan.price, currency: 'KRW', payMethod: 'CARD', test: !cfg.live,
       customer: { customerId: ME, fullName, email: user.email, phoneNumber: phone },
     });

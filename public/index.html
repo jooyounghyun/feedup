@@ -522,7 +522,7 @@ body.authed #pubinfo{display:none}
   <p><b>Feedup</b> · 레슨 코치·아카데미와 선수·학부모를 연결하는 레슨 기록·피드백·성장 관리 서비스. 선수와 보호자는 무료.</p>
   <details><summary>이용권 요금 (부가세 포함 · 기간마다 1회 결제 · 자동 갱신 없음 · 신용카드)</summary><ul><li data-plan="c20m">개인 코치 · 선수 20명 · 월간 <b>50,000원</b></li><li data-plan="c20y">개인 코치 · 선수 20명 · 연간 <b>400,000원</b></li><li data-plan="c40m">개인 코치 · 선수 40명 · 월간 <b>70,000원</b></li><li data-plan="c40y">개인 코치 · 선수 40명 · 연간 <b>500,000원</b></li><li data-plan="a20m">아카데미 · 선수 20명 · 월간 <b>100,000원</b></li><li data-plan="a20y">아카데미 · 선수 20명 · 연간 <b>900,000원</b></li><li data-plan="a40m">아카데미 · 선수 40명 · 월간 <b>120,000원</b></li><li data-plan="a40y">아카데미 · 선수 40명 · 연간 <b>1,000,000원</b></li></ul><p>아카데미 이용권은 대표 포함 프로 최대 4명. 자세한 내용은 <a href="/about#plans">서비스 소개·요금 안내</a>.</p></details>
   <p><a href="/about">서비스 소개·요금</a> · <a href="/terms#terms">이용약관</a> · <a href="/terms#paid">환불 규정</a> · <a href="/terms#privacy"><b>개인정보 처리방침</b></a></p>
-  <p>상호: 좋은하루 · 서비스명: Feedup · 대표자: 현주영 · 사업자등록번호: [ ] · 통신판매업 신고번호: [신고 확인 후 기재]<br>사업장 주소: [ ] · 고객센터: <a href="mailto:feedup@feedup.kr">feedup@feedup.kr</a></p>
+  <p>상호: <span data-biz="company">좋은하루</span> · 서비스명: <span data-biz="service">Feedup</span> · 대표자: <span data-biz="ceo">현주영</span> · 사업자등록번호: <span data-biz="bizNo">365-35-01306</span><br>통신판매업 신고번호: <span data-biz="mailOrder">발급 대기 중 (2026년 12월 18일 신고 접수)</span><br>사업장 주소: <span data-biz="address">경기도 용인시 수지구 상현로 142, 1007동 1702호 (상현동, 성복역 아이파크)</span><br>고객센터: <a href="tel:01054718114" data-biz="phone">010-5471-8114</a> · <a href="mailto:feedup@feedup.kr" data-biz="email">feedup@feedup.kr</a> · 호스팅 서비스 제공자: <span data-biz="hosting">Cloudflare, Inc.</span></p>
 </footer>
 <script>
 
@@ -898,6 +898,9 @@ function vAuth(){
     '<button class="go'+(ready?' ready':'')+'" data-act="auth"'+(S.authBusy?' disabled':'')+'>'+(S.authBusy?'잠시만요…':(su?'가입하고 시작하기':'시작하기'))+'</button>'+
     '<div class="foot">'+(su?'이미 계정이 있나요? <button data-act="authmode" data-v="login"><b>로그인</b></button>':'처음이신가요? <button data-act="authmode" data-v="signup"><b>회원가입</b></button>')+'</div><div class="foot" style="margin-top:14px;font-size:12.5px"><button data-act="terms" data-v="terms">이용약관</button> · <button data-act="terms" data-v="privacy">개인정보 처리방침</button> · <a href="/about" style="color:inherit">서비스 소개·요금</a></div></div>'+pubFoot()+'</div>';
 }
+// 사업자 정보: 서버가 #pubinfo 에 채워 보낸 값을 그대로 씀 (관리자 화면에서 바꾼 연락처 포함)
+function bizv(k){const e=document.querySelector('#pubinfo [data-biz="'+k+'"]');return e?e.textContent:'';}
+function bizLine(){return '상호 '+esc(bizv('company'))+' · 대표자 '+esc(bizv('ceo'))+' · 사업자등록번호 '+esc(bizv('bizNo'))+'<br>통신판매업 신고번호 '+esc(bizv('mailOrder'))+'<br>'+esc(bizv('address'))+'<br>고객센터 '+esc(bizv('phone'))+' · '+esc(bizv('email'));}
 // 비로그인 공개 정보(사업자 정보·요금·정책): 정적 #pubinfo 를 로그인 화면 아래에도 보여 줘요
 function pubFoot(){const f=document.getElementById('pubinfo');return f?'<div class="pubin">'+f.innerHTML+'</div>':'';}
 function vOnboard(){
@@ -1929,7 +1932,7 @@ function vMe(){
   h+='<h2>약관 및 정책</h2><div class="card" style="padding:4px 16px">'+[['terms','서비스 이용약관'],['paid','유료서비스 이용약관 및 환불 규정'],['privacy','개인정보 처리방침']].map(x=>'<button class="prow" style="width:100%;text-align:left;font-weight:500" data-act="terms" data-v="'+x[0]+'"><span>'+x[1]+'</span>'+I.right.replace('<svg','<svg width="16" height="16"')+'</button>').join('')+'</div>';
   if(!S.withdraw)h+='<div style="text-align:center;margin-top:14px"><button class="wdlink" data-act="wdopen">회원 탈퇴</button></div>';
   else h+='<div class="card" style="margin-top:22px;border-color:#E0322A"><p style="margin:0 0 6px;font-weight:800">정말 탈퇴할까요?</p><p class="muted" style="margin:0 0 10px;font-size:13.5px">연습 체크, 레슨, 라운드 기록, 사진·영상, 받은 피드백, 코치·보호자 연결이 모두 삭제되고 되돌릴 수 없어요. 법령에 따라 보관해야 하는 결제 기록은 정해진 기간 동안 따로 보관돼요.</p><input type="password" data-field="wdpw" placeholder="비밀번호 확인" autocomplete="current-password"><div style="display:flex;gap:8px;margin-top:10px"><button class="btn ghost" data-act="wdcancel" style="margin:0">취소</button><button class="btn" data-act="withdraw" style="margin:0;background:#E0322A;color:#fff">탈퇴하기</button></div></div>';
-  h+='<div class="bizinfo">FeedUp · 대표자 [ ] · 사업자등록번호 [ ] · 통신판매업 신고번호 [ ]<br>주소 [ ] · 이메일 [ ] · 연락처 [ ]</div>';
+  h+='<div class="bizinfo">'+bizLine()+'</div>';
   return h;
 }
 

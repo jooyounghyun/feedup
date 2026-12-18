@@ -4,6 +4,7 @@
 
 import { makeBilling } from './billing.js';
 import { makePay } from './pay.js';
+import { adminBiz } from './biz.js';
 
 const FIELD = 'golf';
 const TERMS_VERSION = '2026-10-draft';
@@ -1092,6 +1093,7 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/admin/ptfeedback' && m === 'GET') return (await isAdmin(env, user)) ? await ptFeedbackList(env) : fail('관리자만 볼 수 있어요.', 403);
     if (path === '/admin/sports' && m === 'POST') return (await isAdmin(env, user)) ? await adminSports(env, await body(req)) : fail('관리자만 바꿀 수 있어요.', 403);
     if (path === '/admin/space' && m === 'POST') return (await isAdmin(env, user)) ? await adminSpace(env, await body(req)) : fail('관리자만 바꿀 수 있어요.', 403);
+    if (path === '/admin/biz' && (m === 'GET' || m === 'POST')) return (await isAdmin(env, user)) ? await adminBiz(env, m === 'POST' ? await body(req) : {}, J, fail) : fail('관리자만 바꿀 수 있어요.', 403);
     if (path === '/admin/overview' && m === 'GET') return (await isAdmin(env, user)) ? await adminOverview(env) : fail('관리자만 볼 수 있어요.', 403);
     if (path === '/state' && m === 'GET') return J(await state(env, ME));
     if (path === '/pay/config' && m === 'GET') return pay().config(env, await isAdmin(env, user));

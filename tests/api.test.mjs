@@ -342,5 +342,33 @@ let acId, acCode;
   await call(admin, '/admin/billing/enforce', { on: false });
 }
 
+/* 8. 사업자·고객센터 정보 한곳 관리: 관리자가 바꾸면 첫 화면·소개·약관에 함께 반영 */
+{
+  const ROOT = BASE.replace(/\/api$/, '');
+  const page = async (p) => (await fetch(ROOT + p)).text();
+  const coachB = await user('BizCoach');
+  ok((await call(null, '/admin/biz')).s === 401, 'biz: login required');
+  ok((await call(coachB, '/admin/biz')).s === 403 && (await call(coachB, '/admin/biz', { save: true, phone: '010-1111-2222', email: 'x@feedup.kr' })).s === 403, 'biz: non-admin cannot read/change');
+  const g = await call(admin, '/admin/biz');
+  ok(g.s === 200 && g.j.editable.phone === '010-5471-8114' && g.j.editable.email === 'feedup@feedup.kr' && g.j.editable.mailOrderNo === '' && g.j.fixed.bizNo === '365-35-01306' && g.j.fixed.company === '좋은하루', 'biz: defaults');
+  ok((await call(admin, '/admin/biz', { save: true, phone: '12345', email: 'feedup@feedup.kr' })).s === 400, 'biz: bad phone rejected');
+  ok((await call(admin, '/admin/biz', { save: true, phone: '010-5471-8114', email: 'not-mail' })).s === 400, 'biz: bad email rejected');
+  ok((await call(admin, '/admin/biz', { save: true, phone: '010-5471-8114', email: 'feedup@feedup.kr', mailOrderNo: '아무거나' })).s === 400, 'biz: bad mail-order number rejected');
+  for (const p of ['/', '/about', '/terms']) {
+    const t = await page(p);
+    ok(t.includes('010-5471-8114') && t.includes('feedup@feedup.kr') && t.includes('365-35-01306') && t.includes('발급 대기 중 (2026년 12월 18일 신고 접수)'), 'biz: ' + p + ' shows default business info');
+  }
+  const sv = await call(admin, '/admin/biz', { save: true, phone: '02-123-4567', email: 'help@feedup.kr', mailOrderNo: '제2026-용인수지-0001호' });
+  ok(sv.s === 200 && sv.j.editable.phone === '02-123-4567', 'biz: admin saves phone·email·number');
+  for (const p of ['/', '/about', '/terms']) {
+    const t = await page(p);
+    ok(t.includes('02-123-4567') && t.includes('mailto:help@feedup.kr') && t.includes('제2026-용인수지-0001호') && !t.includes('010-5471-8114') && !t.includes('발급 대기 중'), 'biz: ' + p + ' reflects change everywhere');
+  }
+  const ab = await page('/about');
+  ok(ab.includes('href="tel:021234567"'), 'biz: tel link updated');
+  const back = await call(admin, '/admin/biz', { save: true, phone: '010-5471-8114', email: 'feedup@feedup.kr', mailOrderNo: '' });
+  ok(back.s === 200 && (await page('/')).includes('발급 대기 중'), 'biz: restore defaults');
+}
+
 console.log(`\n결과: 통과 ${pass} / 실패 ${failN}`);
 if (failN) { console.log(fails.join('\n')); process.exit(1); }

@@ -2,7 +2,12 @@
   "name": "feedup",
   "main": "src/index.js",
   "compatibility_date": "2026-10-01",
-  "assets": { "directory": "public", "binding": "ASSETS" },
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS",
+    // 사업자·고객센터 정보를 채워 보내는 화면 (src/index.js 의 BIZ_PAGES)
+    "run_worker_first": ["/", "/index.html", "/about", "/about.html", "/terms", "/terms.html"]
+  },
   "d1_databases": [
     {
       "binding": "DB",
