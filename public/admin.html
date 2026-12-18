@@ -135,7 +135,7 @@ function render(){
     '<div class="chips">'+[['all','전체'],['player','선수'],['coach','코치'],['parent','학부모'],['kid','14세 미만']].map(x=>'<button type="button" data-role="'+x[0]+'" class="'+(st.role===x[0]?'on':'')+'">'+x[1]+'<span class="num">'+cnt[x[0]]+'</span></button>').join('')+'</div>'+
     '<select id="sort" aria-label="정렬"><option value="created"'+(st.sort==='created'?' selected':'')+'>가입일 순</option><option value="last"'+(st.sort==='last'?' selected':'')+'>최근 활동 순</option><option value="name"'+(st.sort==='name'?' selected':'')+'>이름 순</option></select>'+
     '<button class="hbtn" id="csv" type="button">CSV 내려받기</button></div>';
-  h+='<div class="tw" id="tbl">'+table()+'</div><p class="foot">이메일과 기록은 서비스 운영 목적에만 사용해 주세요. 보호자 연락처는 이 화면에 표시하지 않아요.</p>';
+  h+='<div class="tw" id="tbl">'+table()+'</div><p class="foot">이메일과 기록은 서비스 운영 목적에만 사용해 주세요. 보호자 연락처는 아래 \'만 14세 미만 보호자 동의\' 칸에서만 보여요.</p>';
   $('#main').innerHTML=h;
   $('#q').addEventListener('input',e=>{st.q=e.target.value;$('#tbl').innerHTML=table();});
   document.querySelectorAll('[data-role]').forEach(b=>b.addEventListener('click',()=>{st.role=b.dataset.role;render();}));
@@ -144,6 +144,7 @@ function render(){
   loadBilling();
   loadPtFb();
   loadBiz();
+  loadMinors();
 }
 /* ---------- 구독 · 매출 (결제는 수동 기록, PG 없음) ---------- */
 const won=n=>Number(n||0).toLocaleString('ko-KR')+'원';
@@ -244,6 +245,41 @@ async function loadBiz(){
     if(!confirm('사업자·고객센터 정보를 저장할까요?\n첫 화면·서비스 소개·약관에 바로 표시돼요.'))return;
     try{await bapi('/admin/biz',{save:true,phone:v('phone'),email:v('email'),mailOrderNo:v('mailOrderNo')});alert('저장했어요.');box.remove();loadBiz();}catch(err){alert(err.message);}};
 }
+// 만 14세 미만 보호자 동의 (방식 A: 보호자 이메일 회신 확인). 동의 확인 전에는 해당 회원의 쓰기가 막혀요.
+async function loadMinors(){
+  let box=$('#minorbox');if(!box){box=document.createElement('div');box.id='minorbox';$('#main').appendChild(box);}
+  let j;try{j=await bapi('/admin/minors');}catch(e){box.innerHTML='<h2>만 14세 미만 보호자 동의</h2><div class="card empty">불러오지 못했어요: '+esc(e.message)+'</div>';return;}
+  const L=j.minors||[],DL=j.deadlineDays||5,day=t=>t?Math.floor((Date.now()-t)/864e5):0;
+  const ST={pending:['확인 대기',''],confirmed:['동의 확인','parent'],rejected:['거부·미확인',''],legacy:['기존 가입(확인 기록 없음)','']};
+  const mail=m=>{const g=m.guardian||{};const sub='[Feedup] 자녀 회원가입 보호자 동의 요청';
+    const body=(g.name||'보호자')+'님, 안녕하세요. Feedup(상호 좋은하루)입니다.\n\n'+
+      '만 14세 미만 회원('+(m.name||'이름 미입력')+', 가입 이메일 '+m.email+')이 Feedup 가입을 신청하면서 보호자 연락처로 이 이메일 주소를 알려 주었습니다. 개인정보 보호법에 따라 법정대리인의 동의가 확인되어야 이용할 수 있습니다.\n\n'+
+      '- 수집 항목: 회원 이메일·이름·비밀번호(암호화), 레슨 기록, 보호자 이름·이메일\n- 이용 목적: 레슨 기록·피드백 서비스 제공, 보호자 동의 확인\n- 보유 기간: 회원 탈퇴 시까지 (법령상 보존 항목 제외)\n- 자세한 내용: https://feedup.kr/terms\n\n'+
+      '동의하시면 이 메일에 "동의합니다"와 보호자 성함을 적어 회신해 주세요. 동의하지 않으시면 "동의하지 않습니다"라고 회신해 주세요.\n'+
+      DL+'일 안에 확인되지 않으면 가입 신청과 보호자 정보는 삭제됩니다.\n\n감사합니다.\nFeedup 고객센터 feedup@feedup.kr';
+    return 'mailto:'+encodeURIComponent(g.email||'')+'?subject='+encodeURIComponent(sub)+'&body='+encodeURIComponent(body);};
+  const row=m=>{const s=ST[m.status]||[m.status,''],d=day(m.greqAt),over=m.status==='pending'&&d>=DL,g=m.guardian||{};
+    return '<tr'+(over?' style="background:#fff4f2"':'')+'><td><div class="nm">'+esc(m.name||'(이름 없음)')+'</div><div class="em">'+esc(m.email)+'</div></td>'+
+      '<td><span class="r '+s[1]+'">'+s[0]+'</span>'+(m.gconfirm?'<div class="em">'+ymd(m.gconfirm.at)+' · '+(m.gconfirm.method==='phone'?'전화':'이메일')+(m.gconfirm.memo?' · '+esc(m.gconfirm.memo):'')+'</div>':'')+(m.grejectAt?'<div class="em">'+ymd(m.grejectAt)+'</div>':'')+'</td>'+
+      '<td>'+(g.email||g.phone?'<div class="nm">'+esc(g.name||'')+'</div><div class="em">'+esc(g.email||g.phone)+'</div>':'<span class="muted">–</span>')+'</td>'+
+      '<td class="n">'+(m.greqAt?ymd(m.greqAt)+'<div class="em"'+(over?' style="color:#c0392b;font-weight:700"':'')+'>'+d+'일 경과'+(over?' · 기한 지남':'')+'</div>':'')+'</td>'+
+      '<td style="white-space:nowrap">'+((m.status==='pending'||m.status==='legacy')&&(g.email||g.phone)?(g.email?'<a class="hbtn" href="'+esc(mail(m))+'">안내 메일 쓰기</a> ':'')+'<button class="hbtn dark" data-ma="confirm" data-id="'+esc(m.id)+'">동의 확인</button> ':'')+(m.status==='pending'?'<button class="hbtn" data-ma="reject" data-id="'+esc(m.id)+'">거부·미확인</button> ':'')+
+        ((m.status==='pending'||m.status==='rejected')?'<button class="hbtn" data-ma="delete" data-id="'+esc(m.id)+'">가입 취소</button>':'')+'</td></tr>';};
+  const pend=L.filter(m=>m.status==='pending').length,leg=L.filter(m=>m.status==='legacy').length;
+  box.innerHTML='<h2>만 14세 미만 보호자 동의 <small>대기 '+pend+'명'+(leg?' · 기존 가입 '+leg+'명 확인 필요':'')+'</small></h2>'+
+    '<div class="card muted" style="font-size:12.5px;line-height:1.7;margin-bottom:8px">① "안내 메일 쓰기"로 feedup@feedup.kr 에서 보호자에게 안내를 보내요. ② 보호자가 동의 회신을 하면 "동의 확인"을 눌러요(회신 메일은 보관). ③ '+DL+'일 안에 회신이 없거나 거부하면 "거부·미확인"으로 보호자 정보를 지우고 "가입 취소"로 계정을 삭제해요. 확인 전에는 해당 회원이 기록을 쓸 수 없어요. 기존 가입 회원(확인 기록 없음)은 이용이 막히지 않아요. 보호자에게 전화 등으로 확인한 뒤 "동의 확인"을 눌러 주세요.</div>'+
+    '<div class="tw">'+(L.length?'<table style="min-width:860px"><thead><tr><th>회원</th><th>상태</th><th>보호자</th><th class="n">신청일</th><th></th></tr></thead><tbody>'+L.map(row).join('')+'</tbody></table>':'<div class="empty">만 14세 미만 회원이 없어요.</div>')+'</div>';
+}
+document.addEventListener('click',async e=>{
+  const el=e.target.closest('[data-ma]');if(!el)return;
+  const a=el.dataset.ma,id=el.dataset.id,b={action:a,id};
+  if(a==='confirm'){const how=prompt('보호자 동의를 어떻게 확인했나요?\n1 = 이메일 회신, 2 = 전화','1');if(how===null)return;b.method=how.trim()==='2'?'phone':'email';
+    const memo=prompt('확인 메모 (예: 12/18 이메일 회신). 회원 본인 기록에 함께 저장되니 짧게 적어 주세요.','');if(memo===null)return;b.memo=memo;}
+  else if(a==='reject'){if(!confirm('보호자 동의를 거부·미확인으로 처리할까요?\n보호자 이름·이메일이 지워지고, 이 회원은 계속 이용할 수 없어요.'))return;}
+  else if(a==='delete'){if(!confirm('이 회원의 가입을 취소하고 계정과 기록을 모두 삭제할까요?\n되돌릴 수 없어요.'))return;}
+  el.disabled=true;
+  try{await bapi('/admin/minors',b);await loadMinors();}catch(err){alert(err.message);el.disabled=false;}
+});
 async function loadPtFb(){
   const box=document.createElement('div');box.innerHTML='<h2>PT 앱 의견 <small>PT 앱 내 정보 → 의견 보내기</small></h2><div class="tw" id="ptfb"><div class="empty">불러오는 중…</div></div>';$('#main').appendChild(box);
   try{const r=await fetch('/api/admin/ptfeedback',{credentials:'same-origin'});const j=await r.json();const L=j.feedback||[];

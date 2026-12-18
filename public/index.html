@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<script src="/i18n.js?v=1"></script>
+<script src="/i18n.js?v=2"></script>
 <script src="/pay.js?v=2"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FeedUp Golf</title>
@@ -816,6 +816,7 @@ function render(){
   if(!USER){html=vAuth();}
   else if(!prof(ME)){html=vOnboard();}
   else if(!(Store.data.consents[ME]&&Store.data.consents[ME].version===TERMS_VERSION)){html=vConsent();}
+  else if(minorWait()){html=vMinorWait();}
   else if(!S.space){html=vSpace();}
   else{
     if(S.mode==='coach'&&!coachEnabled())S.mode='player';
@@ -858,7 +859,7 @@ function tabbar(){
 }
 
 /* ---------- onboarding ---------- */
-function agOk(){const a=S.ag;if(!a.terms||!a.privacy||!a.overseas)return false;if(a.age==='14+')return true;if(a.age==='u14')return !!((a.gname||'').trim()&&(a.gphone||'').replace(/[^0-9]/g,'').length>=9&&a.gok);return false;}
+function agOk(){const a=S.ag;if(!a.terms||!a.privacy||!a.overseas)return false;if(a.age==='14+')return true;if(a.age==='u14')return !!((a.gname||'').trim()&&/^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test((a.gemail||'').trim())&&a.gok);return false;}
 function pwMatchText(){const D=S.drafts;if(!D.pw2)return '';return D.pw===D.pw2?'비밀번호가 일치해요':'비밀번호가 서로 달라요';}
 function pwMatchStyle(){const D=S.drafts;return !D.pw2?'display:none':D.pw===D.pw2?'color:#12803F':'color:#E0322A';}
 function authReady(){const su=S.authMode==='signup',D=S.drafts;return !!((D.email||'').trim()&&(D.pw||'').length>=(su?8:1)&&(!su||(D.pw===D.pw2&&D.sport&&(D.sport==='pt'||D.space)&&(D.name||'').trim()&&agOk())));}
@@ -868,8 +869,16 @@ function agBlock(){
   return '<div class="agwrap"><button class="agck agall'+(all?' on':'')+'" data-act="agall" aria-pressed="'+!!all+'"><span class="agbox">'+I.check+'</span>필수 약관 전체 동의</button>'+
     row('terms','[필수] 서비스 이용약관','terms')+row('privacy','[필수] 개인정보 수집·이용','privacy')+row('overseas','[필수] 개인정보 국외 이전(서버 운영)','overseas')+
     '<div class="agage"><button class="'+(a.age==='14+'?'on':'')+'" data-act="agage" data-v="14+">만 14세 이상이에요</button><button class="'+(a.age==='u14'?'on':'')+'" data-act="agage" data-v="u14">만 14세 미만이에요</button></div>'+
-    (a.age==='u14'?'<div class="agg"><p>만 14세 미만은 보호자의 동의가 필요해요.</p><input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off"><input type="text" data-field="ag-gphone" value="'+esc(a.gphone||'')+'" placeholder="보호자 휴대폰 번호" inputmode="tel" autocomplete="off" style="margin-top:8px">'+row('gok','[필수] 보호자가 위 약관에 동의했어요','')+'</div>':'')+'</div>';
+    (a.age==='u14'?'<div class="agg"><p>만 14세 미만은 보호자의 동의가 필요해요. Feedup이 보호자 이메일로 동의 안내를 보내고, 보호자가 회신해 동의가 확인되면 이용할 수 있어요.</p><input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="margin-top:8px">'+row('gok','[필수] 보호자 동의 확인을 위해 보호자 이름·이메일을 Feedup에 알려요','')+'</div>':'')+'</div>';
 }
+// 만 14세 미만: 보호자 동의 확인 전에는 대기 화면 (서버도 쓰기를 막아요)
+function minorWait(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
+function maskMail(e){e=String(e||'');const i=e.indexOf('@');return i>1?e[0]+'*'.repeat(Math.min(6,i-1))+e.slice(i):e;}
+function vMinorWait(){const c=Store.data.consents[ME]||{},rej=c.gstatus==='rejected';
+  return '<div class="onb"><div class="in"><h1 class="logo">FeedUp.</h1>'+
+    (rej?'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의가 확인되지 않았어요</p><p class="hint">보호자 동의가 확인되지 않아 이용할 수 없어요. 입력한 보호자 정보는 삭제했어요. 다시 가입하려면 고객센터로 문의해 주세요.</p>'
+      :'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의를 기다리고 있어요</p><p class="hint">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 바로 이용할 수 있어요.</p><p class="hint">보호자 이메일: <b>'+esc(maskMail(c.guardian&&c.guardian.email))+'</b></p><p class="hint">가입일로부터 5일 안에 확인되지 않으면 가입이 취소되고, 입력한 보호자 정보는 삭제돼요.</p>')+
+    '<p class="hint">문의: feedup@feedup.kr</p><button class="go ready" data-act="minorcheck">확인됐는지 다시 보기</button><div class="foot"><button data-act="logout"><b>로그아웃</b></button></div></div></div>';}
 function vConsent(){
   return '<div class="onb"><div class="in"><div style="display:flex;justify-content:flex-end;margin:-6px 0 10px">'+LSW()+'</div>'+spChip()+'<h1 class="logo">FeedUp.</h1>'+
     '<p style="font-weight:800;font-size:18px;margin:0 0 4px">약관 동의가 필요해요</p><p class="hint" style="margin:0 0 6px">계속 이용하려면 아래 내용에 동의해 주세요.</p>'+agBlock()+
@@ -1989,6 +1998,7 @@ document.addEventListener('click',async e=>{
     case'agall':{const on=!(S.ag.terms&&S.ag.privacy&&S.ag.overseas);S.ag.terms=S.ag.privacy=S.ag.overseas=on;render();break;}
     case'agage':S.ag.age=v;render();break;
     case'terms':S.termsView=v;render();break;
+    case'minorcheck':try{await Store.load();}catch(e){}if(minorWait())toast('아직 확인 중이에요. 확인되면 바로 이용할 수 있어요.');render();break;
     case'closeterms':S.termsView=null;render();break;
     case'consent':{
       if(!agOk()){S.authErr='필수 항목에 모두 동의해 주세요.';render();break;}
@@ -2171,7 +2181,7 @@ document.addEventListener('input',e=>{
   else if(f==='hw-memo')S.hwEdit.memo=v;
   else if(f==='hw-date'&&v)S.hwEdit.date=v;
   else if(f==='ag-gname')S.ag.gname=v;
-  else if(f==='ag-gphone')S.ag.gphone=v;
+  else if(f==='ag-gemail')S.ag.gemail=v;
   else if(f==='mfile')return;
   else if(f==='r-date'&&v)S.round.date=v;
   else if(f==='r-memo')S.round.memo=v;
@@ -2180,7 +2190,7 @@ document.addEventListener('input',e=>{
   else if(f==='dn'){S.dd[el.dataset.w][+el.dataset.i].name=v;saveDrillsSoon(el.dataset.w);}
   else if(f==='dt'){S.dd[el.dataset.w][+el.dataset.i].target=v;saveDrillsSoon(el.dataset.w);}
   else S.drafts[f]=v;
-  if(['ag-gname','ag-gphone'].includes(f)){const b=document.querySelector('.onb .go');if(b)b.classList.toggle('ready',USER?agOk():authReady());}
+  if(['ag-gname','ag-gemail'].includes(f)){const b=document.querySelector('.onb .go');if(b)b.classList.toggle('ready',USER?agOk():authReady());}
   if(f==='pw'||f==='pw2'){const m=document.getElementById('pwmatch');if(m){m.textContent=pwMatchText();m.setAttribute('style','margin-top:8px;font-weight:700;'+pwMatchStyle());}}
   if(['name','email','pw','pw2'].includes(f)){const b=document.querySelector('.onb .go');if(b){
     if(!USER)b.classList.toggle('ready',authReady());

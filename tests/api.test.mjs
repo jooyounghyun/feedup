@@ -389,5 +389,49 @@ let acId, acCode;
   ok(back.s === 200 && (await page('/')).includes('발급 대기 중'), 'biz: restore defaults');
 }
 
+/* 만 14세 미만 보호자 동의 (방식 A: 보호자 이메일 회신 확인) */
+{
+  const kid = async (name, ag) => { const sess = { ip: '10.7.' + Math.floor(ipN / 250) + '.' + (ipN++ % 250) }; const email = name.toLowerCase() + '.' + RUN + '@test.local';
+    const r = await call(sess, '/auth/signup', { email, password: PW, name, space: 'academy', agree: ag }); sess.me = r.j.me; sess.email = email; return { sess, r }; };
+  const U14 = { terms: 1, privacy: 1, overseas: 1, age: 'u14', gname: '보호자', gemail: 'parent.' + RUN + '@test.local', gok: 1 };
+  ok((await kid('KidPhone', { terms: 1, privacy: 1, overseas: 1, age: 'u14', gname: '보호자', gphone: '010-1234-5678', gok: 1 })).r.s === 400, 'minor: phone-only guardian (old form) rejected');
+  ok((await kid('KidBadMail', { ...U14, gemail: 'a?bcc=x@t.local' })).r.s === 400, 'minor: bad guardian email rejected');
+  ok((await kid('KidNoOk', { ...U14, gok: 0 })).r.s === 400, 'minor: guardian notice consent required');
+  const k1 = (await kid('KidOne', U14)).sess, k2 = (await kid('KidTwo', U14)).sess, k3 = (await kid('KidThree', U14)).sess;
+  ok(!!k1.me && !!k2.me && !!k3.me, 'minor: u14 signup with guardian email ok');
+  const st = await call(k1, '/state');
+  ok(st.s === 200, 'minor: pending can read state');
+  const c1 = st.j.consents && st.j.consents[k1.me];
+  ok(c1 && c1.gstatus === 'pending' && c1.guardian.email === U14.gemail, 'minor: own consent shows pending');
+  ok((await call(k1, '/code', { sport: 'golf' })).s === 403, 'minor: pending cannot create code');
+  ok((await doc(k1, 'profiles', k1.me, { name: 'X' }, 'merge')).s === 403, 'minor: pending cannot write docs');
+  ok((await call(k1, '/consent', { agree: { terms: 1, privacy: 1, overseas: 1, age: '14+' } })).s === 403, 'minor: cannot self-switch to 14+ to skip guardian');
+  ok((await call(k1, '/consent', { agree: U14 })).s === 200, 'minor: may resubmit guardian info while pending');
+  ok((await call(k1, '/admin/minors')).s === 403 && (await call(k1, '/admin/minors', { action: 'confirm', id: k1.me, method: 'email' })).s === 403, 'minor: non-admin cannot use /admin/minors');
+  const L = await call(admin, '/admin/minors');
+  const row = id => (L.j.minors || []).find(m => m.id === id);
+  ok(L.s === 200 && L.j.deadlineDays === 5 && row(k1.me) && row(k1.me).status === 'pending' && row(k1.me).guardian.email === U14.gemail && row(k1.me).email === k1.email, 'minor: admin list shows pending with guardian email');
+  ok(!row(admin.me), 'minor: 14+ members not listed');
+  ok((await call(admin, '/admin/minors', { action: 'confirm', id: k1.me })).s === 400, 'minor: confirm needs method');
+  ok((await call(admin, '/admin/minors', { action: 'confirm', id: admin.me, method: 'email' })).s === 404, 'minor: confirm on 14+ member refused');
+  ok((await call(admin, '/admin/minors', { action: 'delete', id: k1.me }, { origin: 'https://evil.example' })).s === 403, 'minor: cross-site admin action refused');
+  const cf = await call(admin, '/admin/minors', { action: 'confirm', id: k1.me, method: 'email', memo: '12/18 회신' });
+  ok(cf.s === 200 && cf.j.minors.find(m => m.id === k1.me).status === 'confirmed' && cf.j.minors.find(m => m.id === k1.me).gconfirm.method === 'email', 'minor: admin confirms');
+  ok((await call(k1, '/code', { sport: 'golf' })).s === 200, 'minor: confirmed can write');
+  ok((await call(admin, '/admin/minors', { action: 'delete', id: k1.me })).s === 400, 'minor: confirmed member cannot be cancelled here');
+  const rj = await call(admin, '/admin/minors', { action: 'reject', id: k2.me, memo: '5일 미회신' });
+  const r2 = rj.j.minors.find(m => m.id === k2.me);
+  ok(rj.s === 200 && r2.status === 'rejected' && r2.guardian === null, 'minor: reject wipes guardian info');
+  ok((await call(k2, '/code', { sport: 'golf' })).s === 403, 'minor: rejected still blocked');
+  ok((await call(admin, '/admin/minors', { action: 'confirm', id: k2.me, method: 'email' })).s === 400, 'minor: cannot confirm after reject (no guardian)');
+  const dl = await call(admin, '/admin/minors', { action: 'delete', id: k2.me });
+  ok(dl.s === 200 && !dl.j.minors.find(m => m.id === k2.me), 'minor: admin cancels signup');
+  ok((await call(k2, '/state')).s === 401, 'minor: cancelled account session gone');
+  const lg = await call({ ip: '10.7.9.9' }, '/auth/login', { email: k2.email, password: PW });
+  ok(lg.s !== 200, 'minor: cancelled account cannot log in');
+  ok((await call(k3, '/account/delete', { password: PW })).s === 200, 'minor: pending can delete own account');
+  ok((await call(admin, '/admin/minors', { action: 'bogus', id: k1.me })).s === 400, 'minor: unknown action refused');
+}
+
 console.log(`\n결과: 통과 ${pass} / 실패 ${failN}`);
 if (failN) { console.log(fails.join('\n')); process.exit(1); }

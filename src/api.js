@@ -115,13 +115,21 @@ async function newSession(env, userId) {
     .bind(await sha(token), userId, Date.now() + SESSION_DAYS * 864e5).run();
   return sessCookie(token, SESSION_DAYS * 86400);
 }
+const GUARDIAN_EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+// 보호자 동의 확인 전(또는 거부된) 만 14세 미만 회원인지
+async function minorBlocked(env, ME) {
+  const c = await getDoc(env, 'consents', ME);
+  return !!(c && c.age14 === false && (c.gstatus === 'pending' || c.gstatus === 'rejected'));
+}
 function checkAgree(a) {
   a = a || {};
   if (!a.terms || !a.privacy || !a.overseas) return { err: '필수 약관에 모두 동의해 주세요.' };
   if (a.age === 'u14') {
-    const name = str(a.gname, 30).trim(), phone = str(a.gphone, 20).replace(/[^0-9]/g, '');
-    if (!name || phone.length < 9 || !a.gok) return { err: '만 14세 미만은 보호자 이름, 연락처, 보호자 동의가 필요해요.' };
-    return { ok: { version: TERMS_VERSION, terms: true, privacy: true, overseas: true, age14: false, guardian: { name, phone }, at: Date.now() } };
+    // 만 14세 미만: 보호자 이름·이메일만 받아요(개인정보보호법 제22조의2 제2항). 회사가 보호자에게 이메일로 동의 안내를 보내고
+    // 회신을 확인하기 전까지는 기록 작성 등 이용이 막혀요(gstatus: pending → confirmed / rejected). docs/policy-review.md 3장
+    const name = str(a.gname, 30).trim(), email = str(a.gemail, 120).trim().toLowerCase();
+    if (!name || !GUARDIAN_EMAIL.test(email) || !a.gok) return { err: '만 14세 미만은 보호자 이름과 이메일, 보호자 동의 안내에 대한 동의가 필요해요.' };
+    return { ok: { version: TERMS_VERSION, terms: true, privacy: true, overseas: true, age14: false, guardian: { name, email }, gstatus: 'pending', greqAt: Date.now(), at: Date.now() } };
   }
   if (a.age !== '14+') return { err: '나이 확인에 체크해 주세요.' };
   return { ok: { version: TERMS_VERSION, terms: true, privacy: true, overseas: true, age14: true, guardian: null, at: Date.now() } };
@@ -748,6 +756,9 @@ async function mediaDelete(env, ME, key) {
 async function giveConsent(env, ME, b) {
   const ag = checkAgree(b.agree);
   if (ag.err) return fail(ag.err);
+  // 만 14세 미만으로 가입한 회원이 스스로 '만 14세 이상'으로 바꿔 보호자 확인을 건너뛰지 못하게 해요(바뀌었으면 고객센터에서 확인)
+  const prev = await getDoc(env, 'consents', ME);
+  if (prev && prev.age14 === false && ag.ok.age14) return fail('만 14세 미만으로 가입한 계정은 나이 확인을 직접 바꿀 수 없어요. 문의: feedup@feedup.kr', 403);
   await putDoc(env, 'consents', ME, ag.ok, { owner: ME });
   return J({ ok: true });
 }
@@ -755,6 +766,12 @@ async function deleteAccount(req, env, user) {
   const b = await body(req);
   const u = await env.DB.prepare('SELECT pass_hash,salt FROM users WHERE id=?').bind(user.id).first();
   if (!u || !same(await hashPw(String(b.password || ''), u.salt), u.pass_hash)) return fail('비밀번호가 맞지 않아요.', 401);
+  await purgeUser(env, user.id);
+  return J({ ok: true }, 200, { 'set-cookie': sessCookie('', 0) });
+}
+// 회원과 그 기록·사진·영상을 지워요 (본인 탈퇴, 관리자의 만 14세 미만 가입 취소)
+async function purgeUser(env, userId) {
+  const user = { id: userId };
   const ME = 'u_' + user.id;
   if (env.MEDIA) {
     // 내가 코치로 보낸 피드백 사진·영상도 지워요
@@ -778,7 +795,37 @@ async function deleteAccount(req, env, user) {
     env.DB.prepare('DELETE FROM ai_usage WHERE user_id=?').bind(user.id),
     env.DB.prepare('DELETE FROM users WHERE id=?').bind(user.id),
   ]);
-  return J({ ok: true }, 200, { 'set-cookie': sessCookie('', 0) });
+}
+
+/* ---------------- 만 14세 미만 보호자 동의 확인 (관리자) ---------------- */
+async function adminMinors(env, admin, b) {
+  if (b && b.action) {
+    const id = str(b.id, 40);
+    if (!/^u_[a-z0-9]{4,40}$/.test(id)) return fail('대상을 찾지 못했어요.', 404);
+    const c = await getDoc(env, 'consents', id);
+    if (!c || c.age14 !== false) return fail('만 14세 미만 회원이 아니에요.', 404);
+    const memo = str(b.memo, 200);
+    if (b.action === 'confirm') {
+      const method = ['email', 'phone'].includes(b.method) ? b.method : null;
+      if (!method) return fail('확인 방법을 골라 주세요.');
+      if (c.gstatus === 'rejected' || !c.guardian) return fail('보호자 정보가 없어요. 다시 동의를 받아야 해요.');
+      await putDoc(env, 'consents', id, { ...c, gstatus: 'confirmed', gconfirm: { at: Date.now(), method, memo } }, { owner: id });
+    } else if (b.action === 'reject') {
+      // 동의 거부·기한 내 미확인: 보호자 정보 파기, 이용은 계속 막힘
+      await putDoc(env, 'consents', id, { ...c, gstatus: 'rejected', guardian: null, grejectAt: Date.now(), greject: { memo } }, { owner: id });
+    } else if (b.action === 'delete') {
+      if (!(c.gstatus === 'pending' || c.gstatus === 'rejected')) return fail('동의 확인 전이거나 거부된 회원만 가입 취소할 수 있어요.');
+      await purgeUser(env, id.slice(2));
+    } else return fail('지원하지 않는 작업이에요.');
+  }
+  const rows = (await env.DB.prepare("SELECT d.id, d.data, u.email, u.created FROM docs d LEFT JOIN users u ON ('u_' || u.id) = d.id WHERE d.col='consents' AND json_extract(d.data,'$.age14') = 0").all()).results || [];
+  const names = {};
+  for (const r of (await env.DB.prepare("SELECT id, json_extract(data,'$.name') AS name FROM docs WHERE col='profiles' AND id IN (SELECT id FROM docs WHERE col='consents' AND json_extract(data,'$.age14') = 0)").all()).results || []) names[r.id] = r.name;
+  const list = rows.map((r) => {
+    const c = JSON.parse(r.data);
+    return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', guardian: c.guardian || null, greqAt: c.greqAt || c.at || null, gconfirm: c.gconfirm || null, grejectAt: c.grejectAt || null };
+  }).sort((a, b) => (b.greqAt || 0) - (a.greqAt || 0));
+  return J({ minors: list, deadlineDays: 5 });
 }
 
 /* ---------------- admin ---------------- */
@@ -1082,6 +1129,9 @@ export async function onRequest({ request: req, env, params }) {
     const user = await currentUser(req, env);
     if (!user) return fail('로그인이 필요해요.', 401);
     const ME = 'u_' + user.id;
+    // 보호자 동의 확인 전 만 14세 미만: 읽기·동의·탈퇴·로그아웃만 가능
+    if (m !== 'GET' && !['/consent', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME)))
+      return fail('보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
 
     if (path === '/me' && m === 'GET') return J({ user, me: ME, admin: await isAdmin(env, user) });
     if (path === '/push/key' && m === 'GET') return J({ key: (await vapidKeys(env)).pub });
@@ -1093,6 +1143,7 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/admin/ptfeedback' && m === 'GET') return (await isAdmin(env, user)) ? await ptFeedbackList(env) : fail('관리자만 볼 수 있어요.', 403);
     if (path === '/admin/sports' && m === 'POST') return (await isAdmin(env, user)) ? await adminSports(env, await body(req)) : fail('관리자만 바꿀 수 있어요.', 403);
     if (path === '/admin/space' && m === 'POST') return (await isAdmin(env, user)) ? await adminSpace(env, await body(req)) : fail('관리자만 바꿀 수 있어요.', 403);
+    if (path === '/admin/minors' && (m === 'GET' || m === 'POST')) return (await isAdmin(env, user)) ? await adminMinors(env, user, m === 'POST' ? await body(req) : {}) : fail('관리자만 볼 수 있어요.', 403);
     if (path === '/admin/biz' && (m === 'GET' || m === 'POST')) return (await isAdmin(env, user)) ? await adminBiz(env, m === 'POST' ? await body(req) : {}, J, fail) : fail('관리자만 바꿀 수 있어요.', 403);
     if (path === '/admin/overview' && m === 'GET') return (await isAdmin(env, user)) ? await adminOverview(env) : fail('관리자만 볼 수 있어요.', 403);
     if (path === '/state' && m === 'GET') return J(await state(env, ME));
