@@ -154,36 +154,63 @@ D1 SQL 사본 위치:          R2 사본 위치:
 
 ---
 
-# 부록: 사업자 정보·PG 심사 준비 배포 (개발 브랜치 1057468 이후)
+# 최종 체크리스트: 사업자 정보·PG 심사 준비 배포 (확정 2026-12-18)
 
-> 운영 배포는 대표 별도 승인 후. 아래는 절차만 정리한 것으로, 운영에는 아무 명령도 실행하지 않았어요.
+> 운영 배포·main 병합은 대표 별도 승인 후. 이 체크리스트 작성 중 운영에는 읽기 확인 외에 아무것도 하지 않았어요.
+> 백업 파일(개인정보 포함)은 대표 PC 에만 두고 GitHub·Issue 에 올리지 않아요. Issue 에는 성공 여부·건수·크기만.
 
 ## 이번 배포의 범위와 데이터 영향
 | 항목 | 내용 |
 |---|---|
 | DB 스키마 | **변경 없음** |
-| 기존 데이터 | **변경 없음**. 배포만으로는 D1 에 아무것도 쓰지 않아요 |
-| 새 데이터 | `docs` 의 `sys/bizinfo` 1행 — 관리자가 "사업자·고객센터 정보"를 **저장할 때만** 생겨요. 없으면 `src/biz.js` 기본값 사용 |
-| `wrangler.jsonc` | `assets.run_worker_first` 에 6개 경로(`/`, `/index.html`, `/about`, `/about.html`, `/terms`, `/terms.html`)만 추가. 나머지 정적 파일·사진·영상·API 경로는 그대로 |
-| 결제 | `PORTONE_LIVE` 없음, 포트원 설정값 없음 → 결제 꺼짐 유지 |
+| 기존 데이터 | **변경 없음**. 배포만으로는 D1·R2 에 아무것도 쓰지 않아요 |
+| 새 데이터 | `sys/bizinfo` 1행(관리자가 사업자·고객센터 정보를 저장할 때만), 결제 기록의 공급가액·부가세 필드(결제가 생길 때만) |
+| `wrangler.jsonc` | `assets.run_worker_first` 6개 경로만 추가 |
+| 결제 | 포트원 설정값 없음 → 결제 꺼짐, `PORTONE_LIVE` 없음 |
+| 유료 운영 스위치 | `sys/billing.enforce` 꺼짐 유지 |
 
-## 배포 전
-1. 백업 다시 실행 (마지막 백업은 2026-12-17, 그 뒤 두 번 배포됨): D1 Time Travel 북마크 기록 + SQL 백업 + R2 사본 (2~3장, 대표 PC)
-2. 현재 운영 Worker 버전 ID·main SHA 기록 (2026-12-18 기준 Worker `686c743a-f83f-4e8d-8e0c-7d0545027c8e`, main `42fa5c8`)
-3. 로컬 테스트: 공개 정보 76, API 153, cron OK, 경쟁 71, 결제 62
+## A. 배포 전 (대표 PC, 운영 계정 로그인)
+- [ ] **백업 재실행** (마지막 백업 2026-12-17 이후 두 번 배포됨) — 대표 PC 의 읽기 전용 백업 스크립트
+  - [ ] D1 Time Travel 북마크 기록 (`npx wrangler d1 time-travel info feedup-db`) — 북마크 값은 Issue 에 올려도 됨(개인정보 아님)
+  - [ ] D1 SQL 전체 백업(`wrangler d1 export`) → 로컬 DB 로 복원해 컬렉션 수·행 수 비교, 차이 0
+  - [ ] R2 `feedup-media` 사본 → 파일 수·총 크기·내용 해시 일치
+  - [ ] 결과 요약(건수·크기·일치 여부)만 Issue #7 에 보고
+- [ ] Time Travel 보관 기간 확인 (요금제에 따라 7일 또는 30일 ⚖️ 계정 요금제로 확인) — 배포 후 문제 발견까지 이 기간 안에 복원 가능
+- [ ] 롤백 지점 기록: 현재 운영 Worker 버전 ID(`npx wrangler deployments list`), 현재 main SHA (2026-12-18 기준 Worker `686c743a-f83f-4e8d-8e0c-7d0545027c8e`, main `42fa5c8`)
+- [ ] 로컬 테스트 전체 통과: 공개 정보 78, API 153, cron OK, 경쟁 71, 결제 70
+- [ ] 운영 설정 점검 `npx wrangler deploy --dry-run` 통과 (실제 배포 아님)
+- [ ] Cloudflare 변수에 `PORTONE_LIVE` 가 **없는지**, 포트원 비밀값 등록 여부 확인
+- [ ] 배포 시각: 이용이 적은 시간, 매일 05:00 UTC(한국 14:00) 예약 작업 시간 피하기
 
-## 배포 직후 확인 (로그인 없이 가능한 것)
-- `https://feedup.kr/`, `/about`, `/terms` 200, 사업자 정보·고객센터 표시
-- `curl -sI https://feedup.kr/` 의 `cache-control: no-cache` → 첫 화면이 Worker 를 거쳐 정보가 채워지고 있다는 뜻
-  (`public, max-age=0, must-revalidate` 가 나오면 `run_worker_first` 가 적용되지 않은 것: 화면 기본값은 맞게 보이지만 관리자 변경이 반영되지 않음 → 빌드 로그 확인)
-- `/sw.js`, `/manifest.webmanifest`, `/icons/icon-192.png` 200, `/api/me` 401, `/api/pay/webhook` POST 503(결제 꺼짐)
-- 대표 확인(로그인 필요): 기존 로그인·레슨·사진·영상, 관리자 페이지의 "사업자·고객센터 정보" 카드 표시 (저장은 필요할 때만)
+## B. 배포 (대표 승인 후)
+- [ ] 검수된 개발 브랜치 커밋만 main 에 병합 → Workers Builds 자동 배포
+- [ ] 빌드 성공·새 Worker 버전 ID 기록, 빌드 로그에 `run_worker_first` 경고가 없는지 확인
 
-## 장애 시 복구
-1. **코드 되돌리기 (우선)**: Cloudflare 대시보드 → Workers → feedup → 배포 → 이전 버전으로 롤백, 또는
+## C. 배포 직후 확인 (15분 안에)
+로그인 없이:
+- [ ] `https://feedup.kr/`, `/about`, `/terms` 200, 사업자 정보·고객센터·요금 8종(부가세 포함) 표시
+- [ ] `curl -sI https://feedup.kr/` → `content-type: text/html; charset=utf-8`, `cache-control: no-cache` (Worker 가 정보를 채우는 중)
+- [ ] `/sw.js`, `/manifest.webmanifest`, `/icons/icon-192.png` 200 / `/api/me` 401 / `/api/pay/webhook` POST 503 (결제 꺼짐)
+- [ ] 기존 주소 `https://feedup.hyunjooyoung.workers.dev` 도 같은 결과
+
+대표 확인 (로그인):
+- [ ] 기존 계정 로그인, 레슨 기록 열기·저장, 사진·영상 보기
+- [ ] 일반 코치 화면에 **결제 버튼 없음**(수동 신청 버튼만)
+- [ ] 관리자 페이지: 가입 현황·구독/매출·"사업자·고객센터 정보" 카드 표시 (저장은 필요할 때만)
+- [ ] 결과를 Issue #7 에 기록
+
+## D. 롤백 판단 기준 (하나라도 해당하면 즉시 롤백)
+- 로그인 실패, 기존 기록이 보이지 않음, 사진·영상 열리지 않음
+- 첫 화면·약관이 열리지 않거나 5xx 오류가 반복됨
+- 일반 회원에게 결제 버튼이 보이거나 결제가 시도됨
+- 유료 운영 스위치가 켜져 있음
+
+## E. 복구 절차
+1. **코드 롤백 (우선, 데이터 영향 없음)**: Cloudflare 대시보드 → Workers → feedup → 배포 → 이전 버전으로 롤백, 또는
    ```bash
    npx wrangler rollback 686c743a-f83f-4e8d-8e0c-7d0545027c8e
    ```
-   이후 main 에 되돌리기 커밋(`git revert`)을 올려 자동 배포와 맞춰요 (대표 승인).
-2. **데이터**: 이번 배포는 기존 데이터를 바꾸지 않으므로 보통 데이터 복구는 필요 없어요. `sys/bizinfo` 행은 이전 코드가 읽지 않아 남아 있어도 영향 없음.
-3. 데이터 손상이 확인된 경우에만 대표 승인 후 D1 Time Travel 로 배포 전 북마크 시점 복원 (2장의 절차).
+2. main 에 되돌리기 커밋(`git revert`) — 다음 자동 배포가 문제 버전을 다시 올리지 않게 (대표 승인)
+3. 롤백 후 C 항목의 로그인 없이 확인 가능한 항목 재확인, Issue #7 보고
+4. **데이터 복구는 데이터 손상이 확인된 경우에만** (대표 승인): D1 Time Travel 로 A 단계 북마크 시점 복원(그 이후 가입·기록은 사라짐 → 영향 범위 먼저 확인), R2 는 사본에서 해당 파일만 복원
+5. `sys/bizinfo` 행은 이전 코드가 읽지 않으므로 롤백 시 지울 필요 없음

@@ -56,6 +56,13 @@ ok(/무료 체험을 제공하지 않습니다/.test(terms) && !/\[14일/.test(t
 ok(!/위약금/.test(terms) && !/일할 계산한 금액을 뺀/.test(terms) && !/960,000/.test(terms), '미확정 환불 기준(위약금·청약철회 제한·일할 공제·예시) 게시 안 함');
 ok(/법률 검토/.test(terms) && /관련 법령/.test(terms), '환불은 관련 법령 + 세부 기준 검토 후 게시 안내');
 
+// 약관 동의 버전은 서버·골프 앱·PT 앱 세 곳이 같아야 함 (다르면 동의해도 동의 창이 계속 뜨는 장애)
+{
+  const v = (f, re) => (readFileSync(new URL('../' + f, import.meta.url), 'utf8').match(re) || [])[1];
+  const sv = v('src/api.js', /const TERMS_VERSION = '([^']+)'/), gv = v('public/index.html', /const TERMS_VERSION='([^']+)'/), pv = v('src/pt.html', /const TERMS_VERSION='([^']+)'/);
+  ok(sv && sv === gv && sv === pv, '약관 동의 버전 세 곳 일치 (' + [sv, gv, pv].join(' / ') + ')');
+}
+
 // 미확정 항목 (대표 확정 전까지 [ ] 로 남겨 둠) — 개수만 보고, STRICT=1 이면 실패 처리
 const holes = (s) => s.replace(/<style[\s\S]*?<\/style>/g, '').match(/\[(?: |[^\]<>\n]*○[^\]<>\n]*|[0-9,]+|[^\]<>\n]*\/[^\]<>\n]*)\]/g) || [];
 const left = { 'about.html': holes(about).length, 'index.html': holes(staticIndex).length, 'terms.html': holes(terms).length };
