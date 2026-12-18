@@ -169,7 +169,7 @@ async function act(action,extra,confirmMsg,undo){
 }
 document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-act]');if(!b)return;const v=b.dataset.v,a=b.dataset.act;
-  if(a==='paynow'){const p=D.plans.find(x=>x.id===v);if(!p||!confirm(p.name+' '+won(p.price)+'을 결제할까요?'+(PAY&&PAY.test?'\n(테스트 결제, 실제 출금 없음)':'')))return;
+  if(a==='paynow'){const p=D.plans.find(x=>x.id===v);if(!p||!confirm(p.name+' '+won(p.price)+'(부가세 포함)을 결제할까요?'+(PAY&&PAY.test?'\n(테스트 결제, 실제 출금 없음)':'')))return;
     try{const r=await FeedupPay.start(v);if(r){await load();alert('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}catch(err){alert(err.message);}return;}
   if(a==='approve')return act('approve',{id:v});
   if(a==='remove')return act('remove',{id:v},'이 프로를 아카데미에서 내보낼까요? 프로의 선수 연결은 그 프로에게 그대로 남아요.');

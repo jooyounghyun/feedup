@@ -39,7 +39,7 @@
     const back = location.origin + location.pathname + '?paydone=1';
     const res = await window.PortOne.requestPayment({
       storeId: o.storeId, channelKey: o.channelKey, paymentId: o.paymentId, orderName: o.orderName,
-      totalAmount: o.totalAmount, currency: o.currency, payMethod: o.payMethod, customer: o.customer, redirectUrl: back,
+      totalAmount: o.totalAmount, vatAmount: o.vatAmount, currency: o.currency, payMethod: o.payMethod, customer: o.customer, redirectUrl: back,
     });
     if (!res) return null;
     if (res.code !== undefined && res.code !== null) { if (/CANCEL/i.test(String(res.code)) || /취소/.test(res.message || '')) return null; throw new Error(res.message || '결제가 완료되지 않았어요.'); }

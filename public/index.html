@@ -2136,7 +2136,7 @@ document.addEventListener('click',async e=>{
     case'planreq':{const pl=((Store.billing||{}).plans||[]).find(x=>x.id===v);if(!pl)break;
       ask(pl.name+' ('+won(pl.price)+')을 신청할까요? 관리자가 확인한 뒤 입금 안내를 드려요. 지금 결제되지 않아요.','신청',async()=>{try{await API.req('/billing/request',{method:'POST',body:{plan:v}});await Store.load();toast('신청했어요. 관리자 확인 후 안내드릴게요.');}catch(err){toast(err.message);}render();});break;}
     case'paynow':{const pl=((Store.billing||{}).plans||[]).find(x=>x.id===v);if(!pl)break;
-      ask(pl.name+' '+won(pl.price)+'을 결제할까요?'+(S.pay&&S.pay.test?' (테스트 결제, 실제 출금 없음)':''),'결제',async()=>{try{const r=await FeedupPay.start(v);if(r){await Store.load();toast('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}catch(err){toast(err.message);}render();});break;}
+      ask(pl.name+' '+won(pl.price)+'(부가세 포함)을 결제할까요?'+(S.pay&&S.pay.test?' (테스트 결제, 실제 출금 없음)':''),'결제',async()=>{try{const r=await FeedupPay.start(v);if(r){await Store.load();toast('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}catch(err){toast(err.message);}render();});break;}
     case'plancancel':try{await API.req('/billing/request',{method:'POST',body:{cancel:true,plan:((Store.billing||{}).sub||{}).requested?Store.billing.sub.requested.plan:''}});await Store.load();toast('신청을 취소했어요.');}catch(err){toast(err.message);}render();break;
     case'accreate':{const n=(S.drafts.acname||'').trim();if(!n){toast('아카데미 이름을 적어 주세요.');break;}
       ask('"'+n+'" 아카데미를 만들까요? 내가 대표가 되고, 대표 포함 프로 4명까지 함께할 수 있어요.','만들기',async()=>{try{await API.req('/academy/create',{method:'POST',body:{name:n}});delete S.drafts.acname;await Store.load();toast('아카데미를 만들었어요. 아카데미 관리에서 프로 초대 코드를 보낼 수 있어요.');}catch(err){toast(err.message);}render();});break;}

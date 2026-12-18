@@ -21,6 +21,10 @@ export const PLANS = {
   a40y: { id: 'a40y', kind: 'academy', name: '아카데미 · 선수 40명 · 연간', players: 40, pros: 4, months: 12, price: 1000000 },
 };
 export const ACADEMY_MAX_PROS = 4;
+// 부가세: 요금표 가격은 부가세 10% 포함 최종 판매가 (대표 승인 2026-12-18, docs/approval-vat-refund.md).
+// 부가세 = 최종 가격 ÷ 11 (원 미만 반올림), 공급가액 = 최종 가격 − 부가세. 결제창(vatAmount)·결제 기록에 같은 값을 써요.
+export const vatOf = (total) => Math.round((+total || 0) / 11);
+export const splitVat = (total) => { const t = Math.round(+total || 0), vat = vatOf(t); return { supplyAmount: t - vat, vatAmount: vat }; };
 const EXPIRING_DAYS = 7;
 
 export const kstDay = (t) => new Date((t == null ? Date.now() : t) + 9 * 3600e3).toISOString().slice(0, 10);
@@ -485,6 +489,8 @@ export function makeBilling(h) {
     // 테스트 결제는 실제 매출에서 빼고, 취소·부분 취소는 취소 금액만큼 빼요
     const net = (p) => (+p.amount || 0) - (p.cancelled ? (p.cancelledAmount != null ? +p.cancelledAmount || 0 : +p.amount || 0) : 0);
     const sumPaid = (L, m) => L.filter((p) => !p.test && (!m || String(p.date).slice(0, 7) === m)).reduce((a, p) => a + net(p), 0);
+    // 공급가액·부가세 합계 (취소 반영 후 실제 금액 기준, 테스트 제외)
+    const sumVat = (L, m) => L.filter((p) => !p.test && (!m || String(p.date).slice(0, 7) === m)).reduce((a, p) => a + splitVat(net(p)).vatAmount, 0);
     const proOf = (uid) => { const m = M[uid]; return m && m.status === 'active' && A[m.academyId] ? m.academyId : null; };
     // 개인 코치: 코치 기능을 켰거나 선수 연결이 있는 회원 중 아카데미 소속 프로가 아닌 사람
     const coaches = Object.keys(email).filter((uid) => { const p = P[uid] || {}; return (p.coach || (p.coaches && p.coaches.golf) || activeBy[uid] || pendingBy[uid]) && !proOf(uid); }).map((uid) => {
@@ -507,7 +513,7 @@ export function makeBilling(h) {
     const names = {}; coaches.forEach((c) => { names[c.subject] = c.name; }); academies.forEach((a) => { names[a.subject] = a.name; });
     return J({
       today, enforce: await billingOn(env), plans: Object.values(PLANS), coaches, academies,
-      payments: pays.sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.at || 0) - (a.at || 0)).slice(0, 200).map((p) => ({ ...p, name: names[p.subject] || p.name || '' })),
+      payments: pays.sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.at || 0) - (a.at || 0)).slice(0, 200).map((p) => ({ ...splitVat(p.amount), ...p, name: names[p.subject] || p.name || '' })),
       totals: {
         coaches: coaches.length, academies: academies.length, academyPros: academies.reduce((a, x) => a + x.pros.length, 0), academyPlayers: academies.reduce((a, x) => a + x.players, 0),
         paidCoaches: live(coaches).length, paidAcademies: live(academies).length,
@@ -517,6 +523,7 @@ export function makeBilling(h) {
         mrrCoach: mrr(coaches), mrrAcademy: mrr(academies), mrr: mrr(coaches) + mrr(academies),
         paidMonthCoach: sumPaid(pc, month), paidMonthAcademy: sumPaid(pa, month), paidMonth: sumPaid(pays, month),
         paidTotalCoach: sumPaid(pc), paidTotalAcademy: sumPaid(pa), paidTotal: sumPaid(pays),
+        vatMonth: sumVat(pays, month), supplyMonth: sumPaid(pays, month) - sumVat(pays, month), vatTotal: sumVat(pays), supplyTotal: sumPaid(pays) - sumVat(pays),
       },
     });
   }
@@ -561,7 +568,7 @@ export function makeBilling(h) {
     const sub = await getDoc(env, 'subs', subject);
     const id = 'pay' + rand(6);
     // 결제(입금) 기록은 탈퇴해도 남도록 owner 를 비워 둬요 (전자상거래법 보관 의무 검토 필요)
-    await putDoc(env, 'payments', id, { subject, amount, date, plan: (sub && sub.plan) || null, method: ['transfer', 'card', 'cash', 'other'].includes(b.method) ? b.method : 'transfer', memo: str(b.memo, 200), at: Date.now(), by: admin.email }, {});
+    await putDoc(env, 'payments', id, { subject, amount, ...splitVat(amount), date, plan: (sub && sub.plan) || null, method: ['transfer', 'card', 'cash', 'other'].includes(b.method) ? b.method : 'transfer', memo: str(b.memo, 200), at: Date.now(), by: admin.email }, {});
     return J({ ok: true, id });
   }
   async function adminEnforce(env, admin, b) {

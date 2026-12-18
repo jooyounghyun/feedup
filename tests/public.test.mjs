@@ -50,7 +50,8 @@ for (const [name, html] of [['about.html', about], ['index.html (정적)', stati
 }
 ok(/data-biz="privacyOfficer">현주영</.test(terms) && /연락처: <a href="tel:01054718114" data-biz="phone">/.test(terms), '개인정보 보호책임자 성명·연락처');
 ok(index.includes("function bizv(k)") && !index.includes('대표자 [ ]'), '앱 내 정보 화면도 같은 값 사용 (빈칸 없음)');
-ok(/부가가치세 포함/.test(about) && /부가세 포함/.test(staticIndex) && /부가가치세 포함/.test(terms), '가격 부가세 포함 표시');
+ok(/부가가치세(\(10%\))? 포함/.test(about) && /부가세 포함/.test(staticIndex) && /부가가치세 10% 포함/.test(terms) && /가격\(부가세 포함\)/.test(about), '가격 부가세 포함 표시');
+ok(/부가세를 별도로 청구하지 않습니다/.test(about) && /부가가치세를 별도로 청구하지 않음/.test(terms), '부가세 별도 청구 없음 (대표 승인 2026-12-18)');
 ok(/무료 체험을 제공하지 않습니다/.test(terms) && !/\[14일/.test(terms), '무료 체험 없음');
 ok(!/위약금/.test(terms) && !/일할 계산한 금액을 뺀/.test(terms) && !/960,000/.test(terms), '미확정 환불 기준(위약금·청약철회 제한·일할 공제·예시) 게시 안 함');
 ok(/법률 검토/.test(terms) && /관련 법령/.test(terms), '환불은 관련 법령 + 세부 기준 검토 후 게시 안내');

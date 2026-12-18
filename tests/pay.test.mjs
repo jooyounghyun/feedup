@@ -312,6 +312,30 @@ let first;
   const r2 = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
   ok(r2.s === 200 && r2.j.state === 'paid' && (await sub(S1)).end === planEnd(addDays(s0.end, 1), 1), 'P22 next check applies once (' + r2.j.state + ')');
 }
+/* P24. 부가세 포함 최종 가격 (대표 승인 2026-12-18): 요금표 = 결제창 = 결제 기록, 공급가액·부가세 구분 */
+{
+  const { PLANS, splitVat } = await import('../src/billing.js');
+  const expect = { c20m: [45455, 4545], c20y: [363636, 36364], c40m: [63636, 6364], c40y: [454545, 45455], a20m: [90909, 9091], a20y: [818182, 81818], a40m: [109091, 10909], a40y: [909091, 90909] };
+  ok(Object.entries(expect).every(([id, [sup, vat]]) => { const v = splitVat(PLANS[id].price); return v.supplyAmount === sup && v.vatAmount === vat && sup + vat === PLANS[id].price; }), 'P24 8 plans: supply + VAT = final price (VAT = price/11 rounded)');
+  const pr = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' });
+  ok(pr.s === 200 && pr.j.totalAmount === 50000 && pr.j.vatAmount === 4545, 'P24 payment window gets final price 50,000 with VAT 4,545 (no extra VAT)');
+  const ord = (await q("SELECT data FROM docs WHERE col='orders' AND id=?", pr.j.paymentId)).map((r) => JSON.parse(r.data))[0];
+  ok(ord && ord.amount === 50000 && ord.supplyAmount === 45455 && ord.vatAmount === 4545, 'P24 order stores supply·VAT');
+  const before = (await call(admin, '/admin/billing')).j.totals;
+  paid(pr.j.paymentId, 50000, { amount: { total: 50000, taxFree: 0, vat: 4545, supply: 45455, discount: 0, paid: 50000, cancelled: 0, cancelledTaxFree: 0 } });
+  ok((await call(admin, '/pay/complete', { paymentId: pr.j.paymentId })).j.state === 'paid', 'P24 paid');
+  const row = (await q("SELECT data FROM docs WHERE col='payments' AND id=?", 'pay' + pr.j.paymentId)).map((r) => JSON.parse(r.data))[0];
+  ok(row && row.amount === 50000 && row.supplyAmount === 45455 && row.vatAmount === 4545 && row.pgVat === 4545, 'P24 payment record: final price 50,000 = supply 45,455 + VAT 4,545 (PG VAT kept)');
+  const ab = (await call(admin, '/admin/billing')).j;
+  const listed = ab.payments.find((p) => p.paymentId === pr.j.paymentId);
+  ok(listed && listed.amount === 50000 && listed.supplyAmount === 45455 && listed.vatAmount === 4545, 'P24 admin payment list shows same final price and split');
+  ok(ab.totals.vatTotal === before.vatTotal && ab.totals.paidTotal === before.paidTotal, 'P24 test payment excluded from revenue and VAT totals');
+  const man = await call(admin, '/admin/billing/payment', { subject: S1, amount: 70000, date: today, method: 'transfer', memo: 'vat test' });
+  const mrow = (await q("SELECT data FROM docs WHERE col='payments' AND id=?", man.j.id)).map((r) => JSON.parse(r.data))[0];
+  const ab2 = (await call(admin, '/admin/billing')).j.totals;
+  ok(mrow && mrow.supplyAmount === 63636 && mrow.vatAmount === 6364 && ab2.vatTotal - before.vatTotal === 6364 && ab2.supplyTotal - before.supplyTotal === 63636 && ab2.supplyTotal + ab2.vatTotal === ab2.paidTotal, 'P24 manual record split + revenue totals (supply + VAT = revenue)');
+  await call(admin, '/admin/billing/payment', { del: true, id: man.j.id });
+}
 ok(pgCalls > 0, 'mock PortOne server was used');
 ok((await q("SELECT id FROM docs WHERE data LIKE '%01012345678%'")).length === 0, 'P23 phone number never stored after all payments');
 const sys = await q("SELECT id FROM docs WHERE col='sys' AND id='billing'");
