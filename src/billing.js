@@ -41,6 +41,60 @@ export function planEnd(start, months) {
 const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(dms(d));
 export const monthly = (plan) => (plan ? Math.round(plan.price / plan.months) : 0);
 
+// 이번 결제가 실제로 사주는 이용 기간 (연장이면 남은 기간 다음 날부터). extend() 와 같은 규칙
+export function payPeriod(cur, plan, today) {
+  const v = subView(cur, today);
+  const start = (v.ok || v.state === 'scheduled') && cur.end >= today ? addDays(cur.end, 1) : today;
+  return { start, end: planEnd(start, plan.months) };
+}
+
+/* ---------------- 환불 계산 (대표 승인 2026-12-18, docs/approval-vat-refund.md 3장) ----------------
+ * 모든 금액은 부가세 포함 최종 결제 금액 기준. 원 미만은 버림(소비자에게 유리하게).
+ *  - 결제 후 7일 이내 + 미사용(이용 시작 전 포함)        → 전액 환불
+ *  - 7일 이후 고객 변심 중도 해지                          → 결제금액 − 사용금액 − 잔여 이용금액의 10%
+ *  - 회사 귀책 해지                                        → 결제금액 − 사용금액 (위약금 없음, 배상은 법령 기준 별도)
+ *  - 법정 청약철회 / 7일 이내 사용 후 변심                 → 법령 판단 필요: 자동 금액 없음(관리자 확인)
+ * 사용금액 = 결제금액 × 이용 일수 ÷ 전체 이용 기간 일수. 이용 일수 = 시작일부터 해지 신청일까지(당일 포함).
+ * 연간 이용권도 실제 결제 금액·전체 일수로 계산 (월간 정상가 소급 없음).
+ */
+export const REFUND_PENALTY_RATE = 0.1;
+export const WITHDRAW_DAYS = 7;
+export function refundQuote(q) {
+  const amount = Math.round(+q.amount || 0), reason = q.reason;
+  const ok = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(dms(d));
+  if (!(amount > 0)) return { error: '결제 금액을 확인해 주세요.' };
+  if (!['change', 'company', 'legal'].includes(reason)) return { error: '해지 사유를 골라 주세요.' };
+  if (![q.paidDate, q.start, q.end, q.requestDate].every(ok)) return { error: '날짜를 확인해 주세요.' };
+  if (q.end < q.start) return { error: '이용 종료일이 시작일보다 빨라요.' };
+  if (q.requestDate < q.paidDate) return { error: '해지 신청일이 결제일보다 빨라요.' };
+  const totalDays = dayDiff(q.start, q.end) + 1;
+  const notStarted = q.requestDate < q.start;
+  const usedDays = notStarted ? 0 : Math.min(totalDays, dayDiff(q.start, q.requestDate) + 1);
+  const usedAmount = Math.floor((amount * usedDays) / totalDays);
+  const remaining = amount - usedAmount;
+  const daysSincePaid = dayDiff(q.paidDate, q.requestDate);
+  const within7 = daysSincePaid <= WITHDRAW_DAYS;
+  const unused = notStarted || q.used === false;
+  const base = { amount, ...splitVat(amount), reason, paidDate: q.paidDate, start: q.start, end: q.end, requestDate: q.requestDate,
+    totalDays, usedDays, usedAmount, remaining, daysSincePaid, within7, unused, penalty: 0 };
+  let r;
+  if (reason === 'legal') r = { ...base, mode: 'legal', refund: null, note: '법정 청약철회: 관련 법령에 따라 금액을 정해요 (대표 확인 후 직접 입력).' };
+  else if (within7 && unused) r = { ...base, mode: 'full', usedDays: 0, usedAmount: 0, remaining: amount, refund: amount, note: '결제 후 7일 이내 미사용: 전액 환불.' };
+  else if (reason === 'company') r = { ...base, mode: 'company', refund: remaining, note: '회사 귀책: 위약금 없이 사용금액만 공제. 배상은 관련 법령 기준으로 별도 확인.' };
+  else if (within7) r = { ...base, mode: 'review', refund: null, reference: remaining, note: '결제 후 7일 이내에 이용한 경우: 법정 청약철회 해당 여부를 확인해 금액을 정해요 (대표 확인 후 직접 입력). 참고값은 위약금 없이 사용금액만 뺀 금액이에요.' };
+  else {
+    const penalty = Math.floor(remaining * REFUND_PENALTY_RATE);
+    r = { ...base, mode: 'change', penalty, refund: remaining - penalty, note: '7일 이후 고객 변심 중도 해지: 결제금액 − 사용금액 − 잔여 이용금액의 10%.' };
+  }
+  if (r.refund != null) Object.assign(r, refundVat(amount, r.refund));
+  return r;
+}
+// 환불 금액의 부가세 정산: 남는 매출(결제 − 환불)의 부가세를 먼저 정하고, 원래 부가세와의 차이를 환불 부가세로 (합계가 항상 맞게)
+export function refundVat(amount, refund) {
+  const orig = splitVat(amount), kept = splitVat(amount - refund);
+  return { refundVatAmount: orig.vatAmount - kept.vatAmount, refundSupplyAmount: orig.supplyAmount - kept.supplyAmount, keptAmount: amount - refund, keptVatAmount: kept.vatAmount, keptSupplyAmount: kept.supplyAmount };
+}
+
 // 구독 상태 계산: none(없음) requested(신청함) scheduled(시작 전) active expiring(7일 이내 만료) expired suspended
 export function subView(sub, today) {
   today = today || kstDay();
@@ -571,6 +625,36 @@ export function makeBilling(h) {
     await putDoc(env, 'payments', id, { subject, amount, ...splitVat(amount), date, plan: (sub && sub.plan) || null, method: ['transfer', 'card', 'cash', 'other'].includes(b.method) ? b.method : 'transfer', memo: str(b.memo, 200), at: Date.now(), by: admin.email }, {});
     return J({ ok: true, id });
   }
+  // 환불 계산·기록 (대표 승인 기준, refundQuote). 실제 카드 취소는 하지 않아요:
+  //   포트원 결제 → 계산 근거만 저장, 취소는 포트원 콘솔에서 (웹훅으로 취소 금액 자동 반영)
+  //   직접 입금 기록(계좌이체 등) → 대표가 직접 돌려준 뒤 환불 금액을 기록 (매출·부가세 합계에서 빠짐)
+  async function adminRefund(env, admin, b) {
+    const id = str(b.id, 40);
+    if (!/^pay[a-z0-9]+$/.test(id)) return fail('잘못된 기록이에요.');
+    const p = await getDoc(env, 'payments', id);
+    if (!p) return fail('결제 기록을 찾지 못했어요.', 404);
+    if (p.cancelled) return fail('이미 취소·환불된 결제예요.');
+    const plan = PLANS[p.plan];
+    const per = p.period || (plan && isDate(p.date) ? { start: p.date, end: planEnd(p.date, plan.months) } : {});
+    const start = isDate(b.start) ? b.start : per.start, end = isDate(b.end) ? b.end : per.end;
+    const q = refundQuote({ amount: p.amount, reason: b.reason, paidDate: p.date, start, end, requestDate: isDate(b.requestDate) ? b.requestDate : kstDay(), used: b.used !== false });
+    if (q.error) return fail(q.error);
+    if (!b.record) return J({ ok: true, quote: q, period: per.start ? per : null, method: p.method || null });
+    let refund = q.refund;
+    if (refund == null) { // 법정 청약철회·7일 이내 사용: 대표가 확인한 금액을 직접 입력
+      refund = Math.round(+b.amount);
+      if (!(Number.isFinite(refund) && refund > 0 && refund <= p.amount)) return fail('환불 금액을 입력해 주세요 (결제 금액 이하).');
+    }
+    if (!(refund > 0)) return fail('환불할 금액이 없어요.');
+    const calc = { mode: q.mode, reason: q.reason, requestDate: q.requestDate, start: q.start, end: q.end, totalDays: q.totalDays, usedDays: q.usedDays, usedAmount: q.usedAmount, penalty: q.penalty,
+      refund, ...refundVat(p.amount, refund), manual: q.refund == null, memo: str(b.memo, 200), at: Date.now(), by: admin.email };
+    if (p.method === 'portone') {
+      await putDoc(env, 'payments', id, { ...p, refundCalc: calc }, {});
+      return J({ ok: true, quote: q, recorded: 'calc', refund: calc, msg: '계산 근거를 저장했어요. 실제 취소는 포트원 콘솔에서 해 주세요.' });
+    }
+    await putDoc(env, 'payments', id, { ...p, refundCalc: calc, cancelled: refund === p.amount ? 'REFUNDED' : 'PARTIAL_REFUNDED', cancelledAmount: refund, cancelledAt: Date.now() }, {});
+    return J({ ok: true, quote: q, recorded: 'refund', refund: calc });
+  }
   async function adminEnforce(env, admin, b) {
     await putDoc(env, 'sys', 'billing', { enforce: !!b.on, at: Date.now(), by: admin.email }, {});
     return J({ ok: true, enforce: !!b.on });
@@ -607,6 +691,6 @@ export function makeBilling(h) {
   return {
     billingOn, memberOf, entitlement, canAddPlayer, approveLink, coachWriteOk, academyDup, PAY_MSG, billingState, requestPlan, planSubject,
     create, join, manage, transfer, overview, rlLocked, rlHit, rlKey, ipOf,
-    adminBilling, adminSub, adminPayment, adminEnforce, adminVerify, expiryReminders,
+    adminBilling, adminSub, adminPayment, adminRefund, adminEnforce, adminVerify, expiryReminders,
   };
 }

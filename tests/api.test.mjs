@@ -389,6 +389,56 @@ let acId, acCode;
   ok(back.s === 200 && (await page('/')).includes('발급 대기 중'), 'biz: restore defaults');
 }
 
+/* 환불 기준 (대표 승인 2026-12-18): 관리자 환불 계산·기록 — 직접 입금 기록. 실제 카드 취소 없음 */
+{
+  const rc = await user('RefundCoach'); await call(rc, '/code', { sport: 'golf' });
+  const S = 'c_' + rc.me;
+  await call(admin, '/admin/billing/sub', { subject: S, action: 'set', plan: 'c20y', start: '2026-01-01', end: '2026-12-31' });
+  const payId = async (amount, date) => { await call(admin, '/admin/billing/payment', { subject: S, amount, date, method: 'transfer' }); const L = (await call(admin, '/admin/billing')).j.payments; return L.find(p => p.subject === S && p.amount === amount && p.date === date && !p.cancelled).id; };
+  const pY = await payId(400000, '2026-01-01');
+  ok((await call(rc, '/admin/billing/refund', { id: pY, reason: 'change' })).s === 403, 'refund: non-admin cannot quote');
+  ok((await call(admin, '/admin/billing/refund', { id: 'payzzzzzz', reason: 'change' })).s === 404 && (await call(admin, '/admin/billing/refund', { id: '../x', reason: 'change' })).s === 400, 'refund: bad id');
+  const T0 = (await call(admin, '/admin/billing')).j.totals;
+  const qY = await call(admin, '/admin/billing/refund', { id: pY, reason: 'change', requestDate: '2026-04-10', used: true });
+  ok(qY.s === 200 && qY.j.quote.start === '2026-01-01' && qY.j.quote.end === '2026-12-31' && qY.j.quote.refund === 261370 && qY.j.quote.penalty === 29041 && qY.j.quote.refundVatAmount === 23761, 'refund: annual change quote 261,370 (VAT 23,761)');
+  ok(JSON.stringify((await call(admin, '/admin/billing')).j.totals) === JSON.stringify(T0), 'refund: quote changes nothing');
+  ok((await call(admin, '/admin/billing/refund', { id: pY, reason: 'change', requestDate: '2026-04-10', record: true }, { origin: 'https://evil.example' })).s === 403, 'refund: cross-site record refused');
+  const rY = await call(admin, '/admin/billing/refund', { id: pY, reason: 'change', requestDate: '2026-04-10', used: true, record: true, memo: '테스트', amount: 1 });
+  ok(rY.s === 200 && rY.j.recorded === 'refund' && rY.j.refund.refund === 261370 && rY.j.refund.manual === false, 'refund: partial refund recorded (formula amount, ignores typed amount)');
+  const T1 = (await call(admin, '/admin/billing')).j;
+  const rowY = T1.payments.find(p => p.id === pY);
+  ok(rowY.cancelled === 'PARTIAL_REFUNDED' && rowY.cancelledAmount === 261370, 'refund: payment marked partial refund');
+  ok(T1.totals.paidTotal === T0.paidTotal - 261370 && T1.totals.vatTotal === T0.vatTotal - 23761 && T1.totals.supplyTotal === T0.supplyTotal - (261370 - 23761), 'refund: revenue·VAT·supply totals reduced exactly');
+  ok((await call(admin, '/admin/billing/refund', { id: pY, reason: 'change', requestDate: '2026-04-10', record: true })).s === 400, 'refund: second refund refused');
+  // 7일 이내 미사용 → 전액 (월간 기간 직접 지정)
+  const pM = await payId(50000, '2026-02-01');
+  const Tm = (await call(admin, '/admin/billing')).j.totals;
+  const rM = await call(admin, '/admin/billing/refund', { id: pM, reason: 'change', requestDate: '2026-02-05', used: false, start: '2026-02-01', end: '2026-02-28', record: true });
+  const T2 = (await call(admin, '/admin/billing')).j;
+  ok(rM.s === 200 && rM.j.refund.refund === 50000 && rM.j.refund.refundVatAmount === 4545 && T2.payments.find(p => p.id === pM).cancelled === 'REFUNDED', 'refund: within 7 days unused → full refund recorded');
+  ok(Tm.paidTotal === T1.totals.paidTotal + 50000 && T2.totals.paidTotal === Tm.paidTotal - 50000 && T2.totals.vatTotal === Tm.vatTotal - 4545, 'refund: full refund removes whole amount and VAT');
+  // 7일 이내 이용 후 변심 → 금액 직접 입력 필요
+  const pR = await payId(50000, '2026-03-01');
+  const qR = await call(admin, '/admin/billing/refund', { id: pR, reason: 'change', requestDate: '2026-03-04', used: true, start: '2026-03-01', end: '2026-03-31' });
+  ok(qR.j.quote.mode === 'review' && qR.j.quote.refund === null, 'refund: within 7 days used → review (no automatic amount)');
+  ok((await call(admin, '/admin/billing/refund', { id: pR, reason: 'change', requestDate: '2026-03-04', used: true, start: '2026-03-01', end: '2026-03-31', record: true })).s === 400, 'refund: review needs typed amount');
+  ok((await call(admin, '/admin/billing/refund', { id: pR, reason: 'change', requestDate: '2026-03-04', used: true, start: '2026-03-01', end: '2026-03-31', record: true, amount: 60000 })).s === 400, 'refund: typed amount over payment refused');
+  const rR = await call(admin, '/admin/billing/refund', { id: pR, reason: 'change', requestDate: '2026-03-04', used: true, start: '2026-03-01', end: '2026-03-31', record: true, amount: 45161 });
+  ok(rR.s === 200 && rR.j.refund.manual === true && rR.j.refund.refund === 45161 && rR.j.refund.refundVatAmount + rR.j.refund.keptVatAmount === 4545, 'refund: confirmed amount recorded with VAT split');
+  // 회사 귀책·법정 청약철회
+  const pC = await payId(400000, '2026-05-01');
+  const qC = await call(admin, '/admin/billing/refund', { id: pC, reason: 'company', requestDate: '2026-06-01', used: true, start: '2026-05-01', end: '2027-04-30' });
+  ok(qC.j.quote.mode === 'company' && qC.j.quote.penalty === 0 && qC.j.quote.refund === 400000 - Math.floor(400000 * 32 / 365), 'refund: company fault no 10% deduction');
+  const qL = await call(admin, '/admin/billing/refund', { id: pC, reason: 'legal', requestDate: '2026-06-01', used: true, start: '2026-05-01', end: '2027-04-30' });
+  ok(qL.j.quote.mode === 'legal' && qL.j.quote.refund === null, 'refund: legal withdrawal = law-based manual amount');
+  // 요금제 정보 없는 기록은 기간을 직접 넣어야
+  const nc2 = await user('RefundNoPlan'); await call(nc2, '/code', { sport: 'golf' });
+  await call(admin, '/admin/billing/payment', { subject: 'c_' + nc2.me, amount: 70000, date: '2026-02-01' });
+  const pN = (await call(admin, '/admin/billing')).j.payments.find(p => p.subject === 'c_' + nc2.me).id;
+  ok((await call(admin, '/admin/billing/refund', { id: pN, reason: 'change', requestDate: '2026-03-01' })).s === 400, 'refund: no period → asks for dates');
+  ok((await call(admin, '/admin/billing/refund', { id: pN, reason: 'change', requestDate: '2026-03-01', start: '2026-02-01', end: '2026-02-28' })).j.quote.refund === 0, 'refund: after period end → 0');
+}
+
 /* 만 14세 미만 보호자 동의 (방식 A: 보호자 이메일 회신 확인) */
 {
   const kid = async (name, ag) => { const sess = { ip: '10.7.' + Math.floor(ipN / 250) + '.' + (ipN++ % 250) }; const email = name.toLowerCase() + '.' + RUN + '@test.local';

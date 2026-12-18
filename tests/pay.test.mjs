@@ -341,6 +341,38 @@ ok((await q("SELECT id FROM docs WHERE data LIKE '%01012345678%'")).length === 0
 const sys = await q("SELECT id FROM docs WHERE col='sys' AND id='billing'");
 ok(sys.length === 0, 'enforce switch never written by payment flow');
 
+/* P30. 환불 기준(대표 승인 2026-12-18): 포트원 결제는 기간 저장 + 계산 근거만 기록, 실제 취소는 포트원 콘솔 → 웹훅으로 반영 */
+{
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20y' }); paid(a.j.paymentId, 400000);
+  const sb = await sub(S1);
+  await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
+  const pid = 'pay' + a.j.paymentId;
+  const rowOf = async () => JSON.parse((await q("SELECT data FROM docs WHERE col='payments' AND id=?", pid))[0].data);
+  let row = await rowOf();
+  const expStart = sb && sb.end >= today ? addDays(sb.end, 1) : today;
+  ok(row.period && row.period.start === expStart && row.period.end === planEnd(expStart, 12), 'P30 payment stores its own period (' + JSON.stringify(row.period) + ')');
+  ok((await call(coach, '/admin/billing/refund', { id: pid, reason: 'change' })).s === 403, 'P30 non-admin cannot quote refund');
+  const qt = await call(admin, '/admin/billing/refund', { id: pid, reason: 'change', requestDate: today, used: true });
+  ok(qt.s === 200 && qt.j.quote.start === row.period.start && qt.j.quote.end === row.period.end && qt.j.method === 'portone', 'P30 quote uses stored period');
+  ok(JSON.stringify(await rowOf()) === JSON.stringify(row), 'P30 quote writes nothing');
+  let calls = 0; const f0 = globalThis.fetch; globalThis.fetch = async (u, o) => { if (String(u).includes('/cancel')) calls++; return f0(u, o); };
+  const rec = await call(admin, '/admin/billing/refund', { id: pid, reason: 'company', requestDate: addDays(row.period.start, 29), used: true, start: row.period.start, end: row.period.end, record: true });
+  globalThis.fetch = f0;
+  row = await rowOf();
+  const exp = 400000 - Math.floor(400000 * 30 / (Math.round((Date.parse(row.period.end) - Date.parse(row.period.start)) / 864e5) + 1));
+  ok(rec.s === 200 && rec.j.recorded === 'calc' && row.refundCalc && row.refundCalc.refund === exp && row.refundCalc.penalty === 0 && !row.cancelled, 'P30 portone: calc saved (' + exp + '), not cancelled');
+  ok(calls === 0, 'P30 no real cancel request sent to PortOne');
+  ok(row.refundCalc.refundVatAmount + row.refundCalc.keptVatAmount === 36364, 'P30 refund VAT + kept VAT = original VAT');
+  // 대표가 포트원 콘솔에서 같은 금액으로 부분 취소 → 웹훅 → 취소 금액 반영, 매출·부가세 합계는 남는 금액 기준
+  const t0 = (await call(admin, '/admin/billing')).j.totals;
+  PG.set(a.j.paymentId, { ...PG.get(a.j.paymentId), status: 'PARTIAL_CANCELLED', amount: { ...PG.get(a.j.paymentId).amount, cancelled: exp } });
+  await hook('Transaction.PartialCancelled', a.j.paymentId);
+  row = await rowOf();
+  ok(row.cancelled === 'PARTIAL_CANCELLED' && row.cancelledAmount === exp && row.refundCalc.refund === exp, 'P30 console partial cancel reflected, calc kept');
+  ok((await call(admin, '/admin/billing/refund', { id: pid, reason: 'change', record: true })).s === 400, 'P30 no second refund after cancel');
+  ok(JSON.stringify((await call(admin, '/admin/billing')).j.totals) === JSON.stringify(t0), 'P30 test payment stays out of revenue totals');
+}
+
 console.log(`\n결제 테스트 결과: 통과 ${pass} / 실패 ${failN}`);
 globalThis.fetch = realFetch;
 await dispose();

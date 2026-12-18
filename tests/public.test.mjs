@@ -39,7 +39,7 @@ ok(/KG이니시스/.test(terms) && !/\[결제대행사명\]/.test(terms), '약�
 ok(/휴대전화번호/.test(terms), '처리방침에 결제창 전달 항목(휴대전화번호) 기재');
 ok(terms.includes('mailto:' + EMAIL) && terms.includes('이메일: <a href="mailto:' + EMAIL + '" data-biz="email">'), '약관 사업자 정보·개인정보 보호책임자 이메일');
 
-// 2026-12-18 대표 지시: 확정 사업자 정보, 한곳 관리(data-biz), 통신판매업 번호 임의 기재 금지, 부가세 포함, 무료 체험 없음, 미확정 환불 기준 미게시
+// 2026-12-18 대표 지시: 확정 사업자 정보, 한곳 관리(data-biz), 통신판매업 번호 임의 기재 금지, 부가세 포함, 무료 체험 없음
 const BIZ = { company: '좋은하루', service: 'Feedup', ceo: '현주영', bizNo: '365-35-01306', address: '경기도 용인시 수지구 상현로 142, 1007동 1702호 (상현동, 성복역 아이파크)', phone: '010-5471-8114', email: 'feedup@feedup.kr', mailOrder: '발급 대기 중 (2026년 12월 18일 신고 접수)' };
 const { BIZ_FIXED, BIZ_EDITABLE, bizText } = await import('../src/biz.js');
 const T = bizText({ ...BIZ_FIXED, ...BIZ_EDITABLE });
@@ -53,8 +53,18 @@ ok(index.includes("function bizv(k)") && !index.includes('대표자 [ ]'), '앱 
 ok(/부가가치세(\(10%\))? 포함/.test(about) && /부가세 포함/.test(staticIndex) && /부가가치세 10% 포함/.test(terms) && /가격\(부가세 포함\)/.test(about), '가격 부가세 포함 표시');
 ok(/부가세를 별도로 청구하지 않습니다/.test(about) && /부가가치세를 별도로 청구하지 않음/.test(terms), '부가세 별도 청구 없음 (대표 승인 2026-12-18)');
 ok(/무료 체험을 제공하지 않습니다/.test(terms) && !/\[14일/.test(terms), '무료 체험 없음');
-ok(!/위약금/.test(terms) && !/일할 계산한 금액을 뺀/.test(terms) && !/960,000/.test(terms), '미확정 환불 기준(위약금·청약철회 제한·일할 공제·예시) 게시 안 함');
-ok(/법률 검토/.test(terms) && /관련 법령/.test(terms), '환불은 관련 법령 + 세부 기준 검토 후 게시 안내');
+// 2026-12-18 대표 승인 환불 기준: 약관·서비스 소개·결제 전 안내에 같은 기준
+const paid = terms.slice(terms.indexOf('id="paid"'), terms.indexOf('id="privacy"'));
+ok(/관련 법령에 따른 청약철회에 해당하는 경우[^<]*관련 법령에서 정한 바에 따라 환불/.test(paid), '약관: 법정 청약철회는 법령에 따라');
+ok(/결제일로부터 7일 이내[^<]*이용하지 않은 경우, 결제 금액 전액을 환불/.test(paid), '약관: 7일 이내 미사용 전액 환불');
+ok(paid.includes('환불액 = 결제금액 − 사용금액 − 잔여 이용금액의 10%') && /7일이 지난 뒤 구매자의 단순 변심/.test(paid), '약관: 7일 이후 변심 중도 해지 공식');
+ok(/실제 결제 금액과 전체 이용 기간 일수를 기준으로 일할/.test(paid) && /월간 이용권의 정상가격으로 소급하여 계산하지 않습니다/.test(paid), '약관: 일할 계산·연간 월간가 소급 없음');
+ok(/회사의 귀책 사유[^<]*10%를 공제하지 않으며, 관련 법령에 따른 환불 및 배상 기준/.test(paid), '약관: 회사 귀책 위약금 없음');
+ok(/부가가치세를 포함한 최종 결제 금액을 기준/.test(paid) && /소비자분쟁해결기준」, 계속거래에 관한 법령[^<]*유리한 경우에는 관련 법령을 따릅니다/.test(paid), '약관: 부가세 포함 기준·법령 우선');
+ok(/261,370원/.test(paid) && /30,484원/.test(paid), '약관: 계산 예시 (환불 계산 함수와 같은 값, refund.test.mjs)');
+ok(!/법률 검토 후 게시/.test(terms + about), '"세부 환불 기준은 법률 검토 후 게시" 문구 제거');
+ok(/7일 이내에 이용하지 않았다면 전액 환불/.test(about) && about.includes('결제금액 − 사용금액 − 잔여 이용금액의 10%') && /월간 가격으로 소급 계산하지 않음/.test(about) && /회사 귀책 사유로 해지하면 잔여 이용금액의 10%를 공제하지 않고/.test(about), '서비스 소개: 같은 환불 기준');
+ok(/const REFUND_NOTE='환불: 결제 후 7일 이내 미사용 시 전액, 7일 이후 중도 해지 시 결제금액에서 사용금액\(일할\)과 남은 금액의 10%를 빼고/.test(index) && /\+REFUND_NOTE\+' <a href="\/terms#paid"/.test(index) && /실제 출금 없음\)':''\)\+' '\+REFUND_NOTE/.test(index), '결제 전 안내(요금 화면·결제 확인 창)에 환불 기준');
 
 // 약관 동의 버전은 서버·골프 앱·PT 앱 세 곳이 같아야 함 (다르면 동의해도 동의 창이 계속 뜨는 장애)
 {

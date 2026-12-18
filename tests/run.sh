@@ -8,6 +8,8 @@ CFG=wrangler.test.jsonc
 WR="npx --no-install wrangler"
 
 rm -rf .state && mkdir -p .state
+echo "▶ 환불 계산 테스트 (서버 없이)"
+node refund.test.mjs
 echo "▶ 로컬 DB 준비"
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/api  --file ../schema.sql >/dev/null
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/race --file ../schema.sql >/dev/null

@@ -192,9 +192,51 @@ function renderBilling(){
         (v.plan&&v.state!=='suspended'?'<button class="hbtn" data-ba="suspend" data-s="'+esc(x.subject)+'">중지</button>':'')+(v.state==='suspended'?'<button class="hbtn" data-ba="resume" data-s="'+esc(x.subject)+'">재개</button>':'')+
         '<button class="hbtn" data-ba="pay" data-s="'+esc(x.subject)+'" data-amt="'+(v.price||((B.plans.find(p=>p.id===(v.requested&&v.requested.plan))||{}).price)||'')+'">입금 기록</button></span></td></tr>';}).join('')+'</tbody></table>':'<div class="empty">조건에 맞는 대상이 없어요.</div>')+'</div>';
   h+='<p class="foot">요금제: '+B.plans.map(p=>esc(p.name)+' '+won(p.price)).join(' · ')+'. 이외 요금은 정해지지 않았어요.</p>';
-  h+='<h2>입금 기록 <small>실제 매출</small></h2><div class="tw">'+(B.payments.length?'<table style="min-width:760px"><thead><tr><th>입금일</th><th>대상</th><th class="n">금액(부가세 포함)</th><th class="n">공급가액</th><th class="n">부가세</th><th>방법</th><th>메모</th><th></th></tr></thead><tbody>'+B.payments.map(p=>'<tr><td>'+dot(p.date)+'</td><td><span class="r '+(String(p.subject).startsWith('a_')?'coach':'parent')+'">'+(String(p.subject).startsWith('a_')?'아카데미':'개인 코치')+'</span> '+esc(p.name)+'</td><td class="n">'+won(p.amount)+'</td><td class="n">'+won(p.supplyAmount)+'</td><td class="n">'+won(p.vatAmount)+'</td><td>'+({transfer:'계좌이체',card:'카드',cash:'현금',other:'기타',portone:'포트원 카드'}[p.method]||'')+(p.test?' <b>(테스트·매출 제외)</b>':'')+(p.cancelled?' <b>('+(p.cancelled==='PARTIAL_CANCELLED'?'부분 취소 '+won(p.cancelledAmount):'취소됨')+')</b>':'')+'</td><td style="white-space:normal">'+esc(p.memo||'')+'</td><td><button class="hbtn" data-ba="paydel" data-id="'+esc(p.id)+'">삭제</button></td></tr>').join('')+'</tbody></table>':'<div class="empty">아직 기록된 입금이 없어요.</div>')+'</div>';
+  h+='<h2>입금 기록 <small>실제 매출</small></h2><div class="tw">'+(B.payments.length?'<table style="min-width:760px"><thead><tr><th>입금일</th><th>대상</th><th class="n">금액(부가세 포함)</th><th class="n">공급가액</th><th class="n">부가세</th><th>방법</th><th>메모</th><th></th></tr></thead><tbody>'+B.payments.map(p=>'<tr><td>'+dot(p.date)+'</td><td><span class="r '+(String(p.subject).startsWith('a_')?'coach':'parent')+'">'+(String(p.subject).startsWith('a_')?'아카데미':'개인 코치')+'</span> '+esc(p.name)+'</td><td class="n">'+won(p.amount)+'</td><td class="n">'+won(p.supplyAmount)+'</td><td class="n">'+won(p.vatAmount)+'</td><td>'+({transfer:'계좌이체',card:'카드',cash:'현금',other:'기타',portone:'포트원 카드'}[p.method]||'')+(p.test?' <b>(테스트·매출 제외)</b>':'')+(p.cancelled?' <b>('+({PARTIAL_CANCELLED:'부분 취소 '+won(p.cancelledAmount),PARTIAL_REFUNDED:'부분 환불 '+won(p.cancelledAmount),REFUNDED:'전액 환불'}[p.cancelled]||'취소됨')+')</b>':'')+(p.refundCalc&&!p.cancelled?' <b>(환불 계산 '+won(p.refundCalc.refund)+' · 포트원 취소 대기)</b>':'')+'</td><td style="white-space:normal">'+esc(p.memo||'')+'</td><td style="white-space:nowrap">'+(p.cancelled?'':'<button class="hbtn" data-rf="'+esc(p.id)+'">환불 계산</button> ')+'<button class="hbtn" data-ba="paydel" data-id="'+esc(p.id)+'">삭제</button></td></tr>').join('')+'</tbody></table>':'<div class="empty">아직 기록된 입금이 없어요.</div>')+'</div>';
   box.innerHTML=h;
 }
+/* ---------- 환불 계산 (대표 승인 기준, 서버 refundQuote 로 계산). 실제 카드 취소는 하지 않아요 ---------- */
+const RF_REASON={change:'고객 변심 중도 해지',company:'회사 귀책 해지(장애·서비스 종료 등)',legal:'법정 청약철회(표시·광고와 다름 등)'};
+const RF_MODE={full:'결제 후 7일 이내 미사용 → 전액 환불',change:'7일 이후 고객 변심 → 결제금액 − 사용금액 − 잔여 이용금액의 10%',company:'회사 귀책 → 위약금 없음 (배상은 관련 법령 기준으로 별도 확인)',legal:'법정 청약철회 → 관련 법령에 따라 금액 결정 (직접 입력)',review:'결제 후 7일 이내 이용 → 법정 청약철회 해당 여부 확인 후 금액 결정 (직접 입력)'};
+async function refundPanel(id,form){
+  const p=B.payments.find(x=>x.id===id);if(!p)return;
+  let box=$('#refpanel');if(!box){box=document.createElement('div');box.id='refpanel';$('#billing').appendChild(box);}
+  const f=form||{reason:'change',requestDate:B.today,used:true};
+  let j;try{j=await bapi('/admin/billing/refund',{id,...f});}catch(err){if(!form){alert(err.message);return;}j={error:err.message};}
+  const q=j.quote||{},per=j.period||{},inp='height:36px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit';
+  const row=(k,v,b)=>'<tr><td>'+k+'</td><td class="n">'+(b?'<b>'+v+'</b>':v)+'</td></tr>';
+  box.innerHTML='<h2>환불 계산 <small>'+esc(p.name)+' · '+dot(p.date)+' 결제 '+won(p.amount)+(p.method==='portone'?' · 포트원 카드':'')+'</small></h2><div class="card" style="font-size:13.5px;line-height:1.7">'+
+    '<div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px">'+
+      '<label>해지 사유 <select id="rf_reason" style="'+inp+'">'+Object.entries(RF_REASON).map(([k,v])=>'<option value="'+k+'"'+(f.reason===k?' selected':'')+'>'+v+'</option>').join('')+'</select></label>'+
+      '<label>해지 신청일 <input id="rf_req" type="date" value="'+esc(f.requestDate||B.today)+'" style="'+inp+'"></label>'+
+      '<label><input id="rf_used" type="checkbox"'+(f.used!==false?' checked':'')+'> 결제 후 이용함</label>'+
+      '<label>이용 기간 <input id="rf_start" type="date" value="'+esc(f.start||q.start||per.start||'')+'" style="'+inp+'"> ~ <input id="rf_end" type="date" value="'+esc(f.end||q.end||per.end||'')+'" style="'+inp+'"></label>'+
+      '<button class="hbtn" id="rf_calc" type="button">다시 계산</button></div>'+
+    (j.error?'<div class="empty" style="color:#c0392b">'+esc(j.error)+'</div>':
+    '<p style="margin:0 0 6px"><b>'+esc(RF_MODE[q.mode]||'')+'</b></p><table style="min-width:420px;max-width:620px"><tbody>'+
+      row('결제금액 (부가세 포함)',won(q.amount))+row('전체 이용 기간',q.totalDays+'일 ('+dot(q.start)+' ~ '+dot(q.end)+')')+row('이용 일수 (시작일 ~ 해지 신청일, 당일 포함)',q.usedDays+'일')+
+      row('사용금액 = 결제금액 × 이용 일수 ÷ 전체 일수 (원 미만 버림)',won(q.usedAmount))+row('잔여 이용금액',won(q.remaining))+row('위약금 = 잔여 이용금액의 10% (원 미만 버림)',won(q.penalty))+
+      (q.refund!=null?row('환불액',won(q.refund),1)+row('└ 공급가액 / 부가세',won(q.refundSupplyAmount)+' / '+won(q.refundVatAmount))+row('남는 매출 (공급가액 / 부가세)',won(q.keptAmount)+' ('+won(q.keptSupplyAmount)+' / '+won(q.keptVatAmount)+')')
+        :row('환불액','직접 입력 (참고: 위약금 없이 '+won(q.reference!=null?q.reference:q.amount)+')',1))+
+    '</tbody></table>'+
+    (q.refund==null?'<p style="margin:10px 0 0">대표가 확인한 환불액 <input id="rf_amt" inputmode="numeric" placeholder="원, 숫자만" style="'+inp+';width:140px"></p>':'')+
+    '<p style="margin:10px 0 0"><input id="rf_memo" placeholder="메모 (요청 경로·확인 내용, 선택)" style="'+inp+';width:min(100%,420px)"></p>'+
+    '<p class="muted" style="font-size:12.5px;margin:8px 0">'+(p.method==='portone'?'포트원 결제예요. 이 화면은 카드 취소를 하지 않아요. 기록 후 포트원 콘솔에서 환불액(부가세 포함)으로 취소하면 취소 금액이 자동으로 반영돼요.':'직접 받은 입금이에요. 대표가 환불액을 돌려준 뒤 기록해 주세요. 기록하면 매출·부가세 합계에서 빠져요.')+' 구독 기간 조정은 위 표의 "기간 변경"으로 해 주세요.</p>'+
+    '<button class="hbtn dark" id="rf_rec" type="button">'+(p.method==='portone'?'계산 근거 기록':'환불 기록')+'</button> ')+
+    '<button class="hbtn" id="rf_close" type="button">닫기</button></div>';
+  box.scrollIntoView({block:'nearest'});
+  const cur=()=>({reason:$('#rf_reason').value,requestDate:$('#rf_req').value,used:$('#rf_used').checked,start:$('#rf_start').value,end:$('#rf_end').value});
+  $('#rf_calc').onclick=()=>refundPanel(id,cur());
+  ['rf_reason','rf_req','rf_used','rf_start','rf_end'].forEach(k=>{$('#'+k).onchange=()=>refundPanel(id,cur());});
+  $('#rf_close').onclick=()=>box.remove();
+  const rec=$('#rf_rec');if(rec)rec.onclick=async()=>{
+    const body={id,...cur(),record:true,memo:$('#rf_memo').value};
+    if(q.refund==null){body.amount=+String(($('#rf_amt')||{}).value||'').replace(/[^0-9]/g,'');if(!body.amount)return alert('환불액을 입력해 주세요.');}
+    const amt=q.refund!=null?q.refund:body.amount;
+    if(!confirm(p.method==='portone'?'계산 근거를 기록할까요? (카드 취소는 포트원 콘솔에서 따로 해야 해요)':'환불 '+won(amt)+'을 돌려준 것으로 기록할까요?\n매출·부가세 합계에서 빠지고, 되돌릴 수 없어요.'))return;
+    try{const r=await bapi('/admin/billing/refund',body);alert(r.msg||'기록했어요.');box.remove();await loadBilling();}catch(err){alert(err.message);}};
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-rf]');if(b)refundPanel(b.dataset.rf);});
 function bRowsAll(){const f=bst.f;bst.f='all';const L=bRows();bst.f=f;return L;}
 document.addEventListener('click',async e=>{
   const c=e.target.closest('[data-bf]');if(c){bst.f=c.dataset.bf;renderBilling();return;}

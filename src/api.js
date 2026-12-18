@@ -1162,6 +1162,7 @@ export async function onRequest({ request: req, env, params }) {
       if (path === '/admin/billing' && m === 'GET') return await B.adminBilling(env);
       if (path === '/admin/billing/sub' && m === 'POST') return await B.adminSub(env, user, await body(req));
       if (path === '/admin/billing/payment' && m === 'POST') return await B.adminPayment(env, user, await body(req));
+      if (path === '/admin/billing/refund' && m === 'POST') return await B.adminRefund(env, user, await body(req));
       if (path === '/admin/billing/enforce' && m === 'POST') return await B.adminEnforce(env, user, await body(req));
       if (path === '/admin/verify' && m === 'POST') return await B.adminVerify(env, user, await body(req));
     }

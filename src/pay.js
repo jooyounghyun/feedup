@@ -11,7 +11,7 @@
 //   payments/pay<paymentId>   결제 완료 기록 (관리자 화면 "입금 기록"에 함께 표시, 테스트 결제는 매출 합계에서 제외)
 //
 // 금액은 항상 서버의 PLANS 기준. 결제창이 돌려준 값은 믿지 않고 포트원 서버에서 결제 건을 직접 조회해 확인해요.
-import { PLANS, subView, kstDay, extend, splitVat } from './billing.js';
+import { PLANS, subView, kstDay, extend, splitVat, payPeriod } from './billing.js';
 
 export function payConfig(env) {
   const storeId = env.PORTONE_STORE_ID || '', channelKey = env.PORTONE_CHANNEL_KEY || '';
@@ -113,14 +113,14 @@ export function makePay(h) {
         .bind('subs', subject, meta.owner || null, meta.coach || null, JSON.stringify({ subject, status: 'none', history: [] }), Date.now()).run();
       const raw = (await env.DB.prepare("SELECT data FROM docs WHERE col='subs' AND id=?").bind(subject).first()).data;
       const cur = JSON.parse(raw), today = kstDay();
-      const ext = extend(cur, plan, today);
+      const ext = extend(cur, plan, today), period = payPeriod(cur, plan, today); // period: 이 결제가 산 이용 기간 (환불 일할 계산 기준)
       const next = JSON.stringify({ ...cur, ...ext, status: 'active', requested: null, updatedAt: Date.now(),
         history: [...(cur.history || []).slice(-49), { what: 'paid', plan: plan.id, start: ext.start, end: ext.end, paymentId, at: Date.now(), by: 'portone' }] });
       const res = await env.DB.batch([
         env.DB.prepare("UPDATE docs SET data=?, owner=?, coach=?, updated=? WHERE col='subs' AND id=? AND data=? AND NOT EXISTS (SELECT 1 FROM docs WHERE col='payments' AND id=?)")
           .bind(next, meta.owner || null, meta.coach || null, Date.now(), subject, raw, pid),
         env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) SELECT 'payments',?,NULL,NULL,NULL,?,? WHERE EXISTS (SELECT 1 FROM docs WHERE col='subs' AND id=? AND data=?) ON CONFLICT(col,id) DO NOTHING")
-          .bind(pid, JSON.stringify({ ...payRow(order, paymentId, p), applied: true }), Date.now(), subject, next),
+          .bind(pid, JSON.stringify({ ...payRow(order, paymentId, p), period, applied: true }), Date.now(), subject, next),
       ]);
       if (ch(res[0]) && ch(res[1])) return { code: 200, state: 'paid', sub: subView(JSON.parse(next), today) };
       const row = await getDoc(env, 'payments', pid);
