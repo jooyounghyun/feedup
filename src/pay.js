@@ -35,12 +35,17 @@ export function makePay(h) {
     const prof = (await getDoc(env, 'profiles', ME)) || {};
     const who = await B.planSubject(env, ME, plan, prof);
     if (who.err) return who.err;
+    // KG이니시스 결제창은 구매자 이름·이메일·휴대전화번호가 필요해요. 휴대전화번호는 결제창에만 넘기고 저장하지 않아요
+    const phone = String(b.phone || '').replace(/[^0-9]/g, '');
+    if (!/^01[016789][0-9]{7,8}$/.test(phone)) return fail('결제에 필요한 휴대전화번호를 확인해 주세요.');
+    const fullName = str(prof.name, 40);
+    if (!fullName || !user.email) return fail('내 정보에서 이름과 이메일을 확인해 주세요.');
     const paymentId = 'fu' + Date.now().toString(36) + rand(6);
     await putDoc(env, 'orders', paymentId, { subject: who.subject, plan: plan.id, amount: plan.price, by: ME, status: 'ready', test: !cfg.live, at: Date.now() }, { owner: ME });
     return J({
       storeId: cfg.storeId, channelKey: cfg.channelKey, paymentId, orderName: 'FeedUp ' + plan.name,
       totalAmount: plan.price, currency: 'KRW', payMethod: 'CARD', test: !cfg.live,
-      customer: { customerId: ME, fullName: str(prof.name, 40) || undefined, email: user.email || undefined },
+      customer: { customerId: ME, fullName, email: user.email, phoneNumber: phone },
     });
   }
 

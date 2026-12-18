@@ -84,6 +84,7 @@ const sub = async (subject) => { const r = await q("SELECT data FROM docs WHERE 
 const payRows = async (subject) => q("SELECT id, data FROM docs WHERE col='payments' AND json_extract(data,'$.subject')=?", subject);
 const today = kstDay();
 
+const PH = '010-1234-5678'; // KG이니시스 결제창용 테스트 번호 (가짜)
 const admin = await user('Admin', 'admin@test.local');
 const admin2 = await user('Admin2', 'admin2@test.local');
 const coach = await user('Coach');
@@ -93,7 +94,7 @@ const coach = await user('Coach');
   const save = E; E = { DB, MEDIA: env.MEDIA, ADMIN_EMAILS: ADMINS };
   const c = await call(admin, '/pay/config');
   ok(c.s === 200 && c.j.enabled === false, 'P1 no PortOne settings → payment disabled even for admin');
-  ok((await call(admin, '/pay/prepare', { plan: 'c20m' })).s === 403, 'P1 prepare blocked without settings');
+  ok((await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' })).s === 403, 'P1 prepare blocked without settings');
   const w = await hook('Transaction.Paid', 'fuxxxxxxxx');
   ok(w.s === 503, 'P1 webhook refused without secret (' + w.s + ')');
   E = save;
@@ -103,18 +104,23 @@ const coach = await user('Coach');
   const a = await call(admin, '/pay/config'), c = await call(coach, '/pay/config');
   ok(a.j.enabled === true && a.j.test === true, 'P2 admin sees test payment');
   ok(c.j.enabled === false, 'P2 normal coach does not see payment in test mode');
-  ok((await call(coach, '/pay/prepare', { plan: 'c20m' })).s === 403, 'P2 normal coach cannot prepare in test mode');
+  ok((await call(coach, '/pay/prepare', { phone: PH, plan: 'c20m' })).s === 403, 'P2 normal coach cannot prepare in test mode');
 }
 /* P3~P7. 개인 코치 요금제 결제 → 즉시 활성, 중복 없음, 연장 */
 const S1 = 'c_' + admin.me;
 let first;
 {
-  const pr = await call(admin, '/pay/prepare', { plan: 'c20m', totalAmount: 1, amount: 1 });
+  const pr = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m', totalAmount: 1, amount: 1 });
   first = pr.j.paymentId;
   ok(pr.s === 200 && pr.j.totalAmount === 50000 && pr.j.currency === 'KRW' && pr.j.storeId === CFG.PORTONE_STORE_ID && /^fu[a-z0-9]+$/.test(first), 'P3 server sets amount 50,000 (client amount ignored)');
   ok(!JSON.stringify(pr.j).includes(CFG.PORTONE_API_SECRET), 'P3 API secret never sent to browser');
-  ok((await call(admin, '/pay/prepare', { plan: 'zzz' })).s === 400, 'P3 unknown plan rejected');
-  ok((await call(admin, '/pay/prepare', { plan: 'a20m' })).s === 403, 'P3 academy plan needs academy owner');
+  ok((await call(admin, '/pay/prepare', { phone: PH, plan: 'zzz' })).s === 400, 'P3 unknown plan rejected');
+  ok((await call(admin, '/pay/prepare', { phone: PH, plan: 'a20m' })).s === 403, 'P3 academy plan needs academy owner');
+  ok((await call(admin, '/pay/prepare', { plan: 'c20m' })).s === 400, 'P23 phone number required (KG Inicis)');
+  ok((await call(admin, '/pay/prepare', { phone: '02-123-4567', plan: 'c20m' })).s === 400, 'P23 non-mobile phone rejected');
+  const cu = pr.j.customer || {};
+  ok(cu.phoneNumber === '01012345678' && cu.fullName === 'Admin' && cu.email === 'admin@test.local' && cu.customerId === admin.me, 'P23 customer name·email·phone passed to payment window');
+  ok((await q("SELECT id FROM docs WHERE data LIKE '%01012345678%'")).length === 0, 'P23 phone number not stored on server');
 
   const c0 = await call(admin, '/pay/complete', { paymentId: first });
   ok(c0.s === 404 && !(await sub(S1)), 'P4 complete before payment → not found, no subscription');
@@ -136,7 +142,7 @@ let first;
   ok(c2.s === 200 && w2.s === 200 && (await payRows(S1)).length === 1 && (await sub(S1)).end === s1.end, 'P6 repeated complete + webhook → applied once');
 
   // P7 남은 기간이 있을 때 연장: 시작일 유지, 만료일만 뒤로 (이용 끊김 없음)
-  const pr2 = await call(admin, '/pay/prepare', { plan: 'c40y' });
+  const pr2 = await call(admin, '/pay/prepare', { phone: PH, plan: 'c40y' });
   paid(pr2.j.paymentId, 500000);
   const c3 = await call(admin, '/pay/complete', { paymentId: pr2.j.paymentId });
   const s2 = await sub(S1);
@@ -145,25 +151,25 @@ let first;
 /* P8~P10. 금액·채널·상점 불일치 → 적용 안 함 */
 {
   const before = JSON.stringify(await sub(S1));
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 100);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 100);
   const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
   ok(r.s === 409 && JSON.stringify(await sub(S1)) === before, 'P8 amount mismatch → rejected, subscription unchanged');
   const o = await q("SELECT data FROM docs WHERE col='orders' AND id=?", a.j.paymentId);
   ok(JSON.parse(o[0].data).status === 'mismatch', 'P8 order marked mismatch');
-  const b = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(b.j.paymentId, 50000, { channel: { type: 'LIVE', pgProvider: 'TOSSPAYMENTS', pgMerchantId: 'x' } });
+  const b = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(b.j.paymentId, 50000, { channel: { type: 'LIVE', pgProvider: 'TOSSPAYMENTS', pgMerchantId: 'x' } });
   ok((await call(admin, '/pay/complete', { paymentId: b.j.paymentId })).s === 409 && JSON.stringify(await sub(S1)) === before, 'P9 LIVE payment rejected in test mode');
-  const c = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(c.j.paymentId, 50000, { currency: 'USD' });
+  const c = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(c.j.paymentId, 50000, { currency: 'USD' });
   ok((await call(admin, '/pay/complete', { paymentId: c.j.paymentId })).s === 409, 'P9 currency mismatch rejected');
-  const d = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(d.j.paymentId, 50000, { storeId: 'other-store' });
+  const d = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(d.j.paymentId, 50000, { storeId: 'other-store' });
   ok((await call(admin, '/pay/complete', { paymentId: d.j.paymentId })).s === 409 && JSON.stringify(await sub(S1)) === before, 'P10 other store rejected');
-  const e = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(e.j.paymentId, 50000, { status: 'READY' });
+  const e = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(e.j.paymentId, 50000, { status: 'READY' });
   const re = await call(admin, '/pay/complete', { paymentId: e.j.paymentId });
   ok(re.s === 200 && re.j.state === 'ready' && JSON.stringify(await sub(S1)) === before, 'P10 unpaid (READY) not applied');
 }
 /* P11. 결제창 완료·웹훅 동시 도착 → 정확히 한 번 */
 {
   const s0 = await sub(S1);
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 50000);
   const rs = await Promise.all([call(admin, '/pay/complete', { paymentId: a.j.paymentId }), hook('Transaction.Paid', a.j.paymentId), call(admin, '/pay/complete', { paymentId: a.j.paymentId }), hook('Transaction.Paid', a.j.paymentId)]);
   const s1 = await sub(S1);
   const n = (await payRows(S1)).filter((r) => JSON.parse(r.data).paymentId === a.j.paymentId).length;
@@ -171,7 +177,7 @@ let first;
 }
 /* P12. 웹훅 서명 확인 */
 {
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 50000);
   const s0 = JSON.stringify(await sub(S1));
   ok((await hook('Transaction.Paid', a.j.paymentId, { secret: crypto.getRandomValues(new Uint8Array(24)) })).s === 401, 'P12 wrong signature → 401');
   ok((await hook('Transaction.Paid', a.j.paymentId, { tsOff: -600 })).s === 401, 'P12 old timestamp (10 min) → 401');
@@ -192,7 +198,7 @@ let first;
 }
 /* P14. 다른 사람 주문 확인 불가, /docs 로 결제 기록 쓰기 불가 */
 {
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 50000);
   ok((await call(coach, '/pay/complete', { paymentId: a.j.paymentId })).s === 404, 'P14 other user cannot complete my order');
   ok((await call(coach, '/pay/complete', { paymentId: '../x' })).s === 400, 'P14 bad paymentId rejected');
   ok((await call(coach, '/docs', { op: 'set', col: 'payments', id: 'payfuhack', data: { subject: 'c_' + coach.me, amount: 1 } })).s >= 400, 'P14 cannot write payments via /docs');
@@ -201,8 +207,8 @@ let first;
 /* P15. 아카데미 요금제 (대표만) */
 {
   const ac = await call(admin2, '/academy/create', { name: '결제테스트' + RUN });
-  ok((await call(admin2, '/pay/prepare', { plan: 'c20m' })).s === 409, 'P15 academy owner cannot buy coach plan');
-  const a = await call(admin2, '/pay/prepare', { plan: 'a40m' });
+  ok((await call(admin2, '/pay/prepare', { phone: PH, plan: 'c20m' })).s === 409, 'P15 academy owner cannot buy coach plan');
+  const a = await call(admin2, '/pay/prepare', { phone: PH, plan: 'a40m' });
   ok(a.s === 200 && a.j.totalAmount === 120000, 'P15 academy plan amount 120,000');
   paid(a.j.paymentId, 120000);
   const r = await call(admin2, '/pay/complete', { paymentId: a.j.paymentId });
@@ -214,7 +220,7 @@ let first;
 /* P16. 저장 직전 구독이 바뀌어도(동시 수정) 기록 하나로 다시 시도해 적용 */
 {
   const s0 = await sub(S1);
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 50000);
   hookBatch = async () => { await env.DB.prepare("UPDATE docs SET data=json_set(data,'$.note','admin-edit') WHERE col='subs' AND id=?").bind(S1).run(); };
   const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
   const s1 = await sub(S1);
@@ -234,7 +240,7 @@ let first;
 /* P18. 결제 처리 중 취소가 먼저 도착 → 늦게 끝난 결제 처리가 구독을 늘리지 않음 */
 {
   const s0 = JSON.stringify(await sub(S1));
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 50000);
   hookBatch = async () => { PG.set(a.j.paymentId, { ...PG.get(a.j.paymentId), status: 'CANCELLED', amount: { ...PG.get(a.j.paymentId).amount, cancelled: 50000 } }); await hook('Transaction.Cancelled', a.j.paymentId); };
   const r = await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
   const row = JSON.parse((await q("SELECT data FROM docs WHERE col='payments' AND id=?", 'pay' + a.j.paymentId))[0].data);
@@ -244,7 +250,7 @@ let first;
 }
 /* P19. 부분 취소 → 취소 금액 기록, 두 번째 부분 취소도 반영, 구독은 관리자 판단(그대로) */
 {
-  const a = await call(admin, '/pay/prepare', { plan: 'c20y' }); paid(a.j.paymentId, 400000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20y' }); paid(a.j.paymentId, 400000);
   await call(admin, '/pay/complete', { paymentId: a.j.paymentId });
   const s0 = JSON.stringify(await sub(S1));
   const rowOf = async () => JSON.parse((await q("SELECT data FROM docs WHERE col='payments' AND id=?", 'pay' + a.j.paymentId))[0].data);
@@ -277,7 +283,7 @@ let first;
 /* P21. 저장 실패 시 남는 기록 없음: 구독 저장 조건이 계속 어긋나면 결제 기록도 남지 않음 (반쯤 저장된 상태 없음) */
 {
   const s0 = await sub(S1);
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 50000);
   let n = 0;
   const orig = DB.batch;
   DB.batch = async (stmts) => { n++; await env.DB.prepare("UPDATE docs SET data=json_set(data,'$.touch',?) WHERE col='subs' AND id=?").bind(n, S1).run(); return env.DB.batch(stmts); };
@@ -292,7 +298,7 @@ let first;
 /* P22. 저장 직후 서버가 멈춘 경우(요청 중단) → "결제 기록만 있고 구독은 안 늘어난" 상태가 남지 않음 */
 {
   const s0 = await sub(S1);
-  const a = await call(admin, '/pay/prepare', { plan: 'c20m' }); paid(a.j.paymentId, 50000);
+  const a = await call(admin, '/pay/prepare', { phone: PH, plan: 'c20m' }); paid(a.j.paymentId, 50000);
   const orig = DB.batch;
   DB.batch = async (stmts) => {
     DB.batch = orig;
@@ -307,6 +313,7 @@ let first;
   ok(r2.s === 200 && r2.j.state === 'paid' && (await sub(S1)).end === planEnd(addDays(s0.end, 1), 1), 'P22 next check applies once (' + r2.j.state + ')');
 }
 ok(pgCalls > 0, 'mock PortOne server was used');
+ok((await q("SELECT id FROM docs WHERE data LIKE '%01012345678%'")).length === 0, 'P23 phone number never stored after all payments');
 const sys = await q("SELECT id FROM docs WHERE col='sys' AND id='billing'");
 ok(sys.length === 0, 'enforce switch never written by payment flow');
 

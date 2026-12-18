@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <script src="/i18n.js?v=1"></script>
-<script src="/pay.js?v=1"></script>
+<script src="/pay.js?v=2"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FeedUp Golf</title>
+<meta name="description" content="FeedUp은 레슨 코치·아카데미와 선수·학부모를 연결해 레슨 기록, 피드백, 숙제, 연습 기록, 리포트를 관리하는 성장 관리 서비스입니다.">
 <meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
@@ -497,6 +498,11 @@ label.mitem{cursor:pointer;border:1.5px dashed var(--line);background:var(--card
 .gcform .k{font-size:12.5px;font-weight:700;color:var(--muted,#5B616E);margin:10px 0 6px}.gcform .k:first-child{margin-top:0}
 .gcdt{display:grid;grid-template-columns:1fr 1fr;gap:8px}.gcdt input{width:100%;box-sizing:border-box;height:48px;border:1px solid var(--line);border-radius:12px;padding:0 12px;font:inherit;font-size:15px;background:var(--card);color:var(--ink)}
 .prow .rbtn{white-space:nowrap;flex-shrink:0}
+#pubinfo{max-width:420px;margin:0 auto;padding:8px 24px calc(36px + env(safe-area-inset-bottom,0px))}
+#pubinfo,.pubin{font-size:12px;line-height:1.7;color:#8E8E93;background:#fff}.pubin{max-width:420px;margin:28px auto 0;width:100%;padding-top:14px;border-top:1px solid #EEF0F3}
+#pubinfo p,.pubin p{margin:6px 0}#pubinfo a,.pubin a,#pubinfo b,.pubin b{color:#5B616E}
+#pubinfo summary,.pubin summary{cursor:pointer;font-weight:700;color:#5B616E}#pubinfo ul,.pubin ul{margin:6px 0;padding-left:18px}
+body.authed #pubinfo{display:none}
 </style>
 </head>
 <body>
@@ -512,6 +518,12 @@ label.mitem{cursor:pointer;border:1.5px dashed var(--line);background:var(--card
   <div class="skip r r5">화면을 누르면 시작해요</div>
 </div>
 <div id="app"></div>
+<footer id="pubinfo">
+  <p><b>FeedUp</b> · 레슨 코치·아카데미와 선수·학부모를 연결하는 레슨 기록·피드백·성장 관리 서비스. 선수와 보호자는 무료.</p>
+  <details><summary>이용권 요금 (기간마다 1회 결제 · 자동 갱신 없음 · 신용카드)</summary><ul><li data-plan="c20m">개인 코치 · 선수 20명 · 월간 <b>50,000원</b></li><li data-plan="c20y">개인 코치 · 선수 20명 · 연간 <b>400,000원</b></li><li data-plan="c40m">개인 코치 · 선수 40명 · 월간 <b>70,000원</b></li><li data-plan="c40y">개인 코치 · 선수 40명 · 연간 <b>500,000원</b></li><li data-plan="a20m">아카데미 · 선수 20명 · 월간 <b>100,000원</b></li><li data-plan="a20y">아카데미 · 선수 20명 · 연간 <b>900,000원</b></li><li data-plan="a40m">아카데미 · 선수 40명 · 월간 <b>120,000원</b></li><li data-plan="a40y">아카데미 · 선수 40명 · 연간 <b>1,000,000원</b></li></ul><p>아카데미 이용권은 대표 포함 프로 최대 4명. 자세한 내용은 <a href="/about#plans">서비스 소개·요금 안내</a>.</p></details>
+  <p><a href="/about">서비스 소개·요금</a> · <a href="/terms#terms">이용약관</a> · <a href="/terms#paid">환불 규정</a> · <a href="/terms#privacy"><b>개인정보 처리방침</b></a></p>
+  <p>상호: FeedUp · 대표자: [ ] · 사업자등록번호: [ ] · 통신판매업 신고번호: [ ]<br>주소: [ ] · 고객센터: <a href="mailto:feedup@feedup.kr">feedup@feedup.kr</a></p>
+</footer>
 <script>
 
 (function(){
@@ -796,6 +808,7 @@ function toast(msg){let t=document.querySelector('.toast');if(!t){t=document.cre
 
 function render(){
   const y=window.scrollY;
+  document.body.classList.toggle('authed',!!(USER||S.loading));
   if(S.loading||(USER&&!Store.ready)){app.innerHTML='<div class="loading">기록을 불러오는 중…</div>';return;}
   let html;
   if(USER&&prof(ME)){const sp=sportsOf(prof(ME));if(sp.includes('pt')&&(!sp.includes('golf')||lsGet('fu_sport','golf')==='pt')){location.replace('/pt');return;}}
@@ -883,8 +896,10 @@ function vAuth(){
     (su?agBlock():'')+
     (S.authErr?'<p class="hint" style="color:#E0322A;font-weight:700">'+esc(S.authErr)+'</p>':'')+
     '<button class="go'+(ready?' ready':'')+'" data-act="auth"'+(S.authBusy?' disabled':'')+'>'+(S.authBusy?'잠시만요…':(su?'가입하고 시작하기':'시작하기'))+'</button>'+
-    '<div class="foot">'+(su?'이미 계정이 있나요? <button data-act="authmode" data-v="login"><b>로그인</b></button>':'처음이신가요? <button data-act="authmode" data-v="signup"><b>회원가입</b></button>')+'</div><div class="foot" style="margin-top:14px;font-size:12.5px"><button data-act="terms" data-v="terms">이용약관</button> · <button data-act="terms" data-v="privacy">개인정보 처리방침</button></div></div></div>';
+    '<div class="foot">'+(su?'이미 계정이 있나요? <button data-act="authmode" data-v="login"><b>로그인</b></button>':'처음이신가요? <button data-act="authmode" data-v="signup"><b>회원가입</b></button>')+'</div><div class="foot" style="margin-top:14px;font-size:12.5px"><button data-act="terms" data-v="terms">이용약관</button> · <button data-act="terms" data-v="privacy">개인정보 처리방침</button> · <a href="/about" style="color:inherit">서비스 소개·요금</a></div></div>'+pubFoot()+'</div>';
 }
+// 비로그인 공개 정보(사업자 정보·요금·정책): 정적 #pubinfo 를 로그인 화면 아래에도 보여 줘요
+function pubFoot(){const f=document.getElementById('pubinfo');return f?'<div class="pubin">'+f.innerHTML+'</div>':'';}
 function vOnboard(){
   const v=S.drafts.name!=null?S.drafts.name:S.defaultName;
   return '<div class="onb"><div class="in"><div style="display:flex;justify-content:flex-end;margin:-6px 0 10px">'+LSW()+'</div>'+spChip()+'<h1 class="logo">FeedUp.</h1>'+

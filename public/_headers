@@ -1,0 +1,21 @@
+# 한글 페이지가 문자 인코딩 정보 없이 전달되지 않도록 (결제대행사 자동 점검 등 meta 태그를 읽지 않는 수집기 대비)
+/
+  Content-Type: text/html; charset=utf-8
+/index.html
+  Content-Type: text/html; charset=utf-8
+/about
+  Content-Type: text/html; charset=utf-8
+/about.html
+  Content-Type: text/html; charset=utf-8
+/terms
+  Content-Type: text/html; charset=utf-8
+/terms.html
+  Content-Type: text/html; charset=utf-8
+/academy
+  Content-Type: text/html; charset=utf-8
+/academy.html
+  Content-Type: text/html; charset=utf-8
+/admin
+  Content-Type: text/html; charset=utf-8
+/admin.html
+  Content-Type: text/html; charset=utf-8

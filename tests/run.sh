@@ -21,6 +21,8 @@ stop_dev() { kill -- -"$DEV" 2>/dev/null || true; }
 trap stop_dev EXIT
 for i in $(seq 1 60); do curl -s -o /dev/null "http://localhost:$PORT/" && break; sleep 1; done
 
+echo "▶ 공개 정보(서비스 소개·요금·사업자 정보) 테스트"
+BASE="http://localhost:$PORT" node public.test.mjs
 echo "▶ API 통합 테스트"
 BASE="http://localhost:$PORT/api" node api.test.mjs
 echo "▶ 예약 작업(cron) 1회 실행"
