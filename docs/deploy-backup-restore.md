@@ -151,3 +151,39 @@ D1 SQL 사본 위치:          R2 사본 위치:
 유료 운영 스위치: 꺼짐 확인 (Y/N)
 담당자:
 ```
+
+---
+
+# 부록: 사업자 정보·PG 심사 준비 배포 (개발 브랜치 1057468 이후)
+
+> 운영 배포는 대표 별도 승인 후. 아래는 절차만 정리한 것으로, 운영에는 아무 명령도 실행하지 않았어요.
+
+## 이번 배포의 범위와 데이터 영향
+| 항목 | 내용 |
+|---|---|
+| DB 스키마 | **변경 없음** |
+| 기존 데이터 | **변경 없음**. 배포만으로는 D1 에 아무것도 쓰지 않아요 |
+| 새 데이터 | `docs` 의 `sys/bizinfo` 1행 — 관리자가 "사업자·고객센터 정보"를 **저장할 때만** 생겨요. 없으면 `src/biz.js` 기본값 사용 |
+| `wrangler.jsonc` | `assets.run_worker_first` 에 6개 경로(`/`, `/index.html`, `/about`, `/about.html`, `/terms`, `/terms.html`)만 추가. 나머지 정적 파일·사진·영상·API 경로는 그대로 |
+| 결제 | `PORTONE_LIVE` 없음, 포트원 설정값 없음 → 결제 꺼짐 유지 |
+
+## 배포 전
+1. 백업 다시 실행 (마지막 백업은 2026-12-17, 그 뒤 두 번 배포됨): D1 Time Travel 북마크 기록 + SQL 백업 + R2 사본 (2~3장, 대표 PC)
+2. 현재 운영 Worker 버전 ID·main SHA 기록 (2026-12-18 기준 Worker `686c743a-f83f-4e8d-8e0c-7d0545027c8e`, main `42fa5c8`)
+3. 로컬 테스트: 공개 정보 76, API 153, cron OK, 경쟁 71, 결제 62
+
+## 배포 직후 확인 (로그인 없이 가능한 것)
+- `https://feedup.kr/`, `/about`, `/terms` 200, 사업자 정보·고객센터 표시
+- `curl -sI https://feedup.kr/` 의 `cache-control: no-cache` → 첫 화면이 Worker 를 거쳐 정보가 채워지고 있다는 뜻
+  (`public, max-age=0, must-revalidate` 가 나오면 `run_worker_first` 가 적용되지 않은 것: 화면 기본값은 맞게 보이지만 관리자 변경이 반영되지 않음 → 빌드 로그 확인)
+- `/sw.js`, `/manifest.webmanifest`, `/icons/icon-192.png` 200, `/api/me` 401, `/api/pay/webhook` POST 503(결제 꺼짐)
+- 대표 확인(로그인 필요): 기존 로그인·레슨·사진·영상, 관리자 페이지의 "사업자·고객센터 정보" 카드 표시 (저장은 필요할 때만)
+
+## 장애 시 복구
+1. **코드 되돌리기 (우선)**: Cloudflare 대시보드 → Workers → feedup → 배포 → 이전 버전으로 롤백, 또는
+   ```bash
+   npx wrangler rollback 686c743a-f83f-4e8d-8e0c-7d0545027c8e
+   ```
+   이후 main 에 되돌리기 커밋(`git revert`)을 올려 자동 배포와 맞춰요 (대표 승인).
+2. **데이터**: 이번 배포는 기존 데이터를 바꾸지 않으므로 보통 데이터 복구는 필요 없어요. `sys/bizinfo` 행은 이전 코드가 읽지 않아 남아 있어도 영향 없음.
+3. 데이터 손상이 확인된 경우에만 대표 승인 후 D1 Time Travel 로 배포 전 북마크 시점 복원 (2장의 절차).

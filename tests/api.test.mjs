@@ -342,6 +342,21 @@ let acId, acCode;
   await call(admin, '/admin/billing/enforce', { on: false });
 }
 
+/* 9. run_worker_first 영향: 정적 파일·PWA·API·결제 복귀 주소가 그대로인지 */
+{
+  const ROOT = BASE.replace(/\/api$/, '');
+  const g = (p, o) => fetch(ROOT + p, { redirect: 'manual', ...o });
+  for (const [p, ct] of [['/sw.js', 'javascript'], ['/manifest.webmanifest', 'manifest'], ['/pay.js', 'javascript'], ['/i18n.js', 'javascript'], ['/icons/icon-192.png', 'image/png'], ['/academy', 'text/html'], ['/admin', 'text/html'], ['/pt', 'text/html']]) {
+    const r = await g(p); ok(r.status === 200 && (r.headers.get('content-type') || '').includes(ct), 'route: ' + p + ' ' + r.status + ' ' + r.headers.get('content-type'));
+  }
+  const h = await g('/', { method: 'HEAD' }); ok(h.status === 200 && /charset=utf-8/.test(h.headers.get('content-type') || ''), 'route: HEAD / ok');
+  const q = await (await g('/?paydone=1&paymentId=fuabc123')).text(); ok(q.includes('id="pubinfo"') && q.includes('/pay.js'), 'route: payment return URL (/?paydone=1) serves app');
+  const ix = await g('/index.html'); ok([200, 307, 308].includes(ix.status), 'route: /index.html ' + ix.status);
+  const c = await g('/', { headers: { 'if-none-match': '"x"', 'if-modified-since': new Date().toUTCString() } }); ok(c.status === 200, 'route: conditional request still gets fresh page');
+  ok((await g('/api/me')).status === 401 && (await g('/api/media/x.jpg')).status === 401, 'route: API·media still go to server (login required)');
+  ok((await g('/nope-' + RUN)).status === 404, 'route: unknown path 404');
+}
+
 /* 8. 사업자·고객센터 정보 한곳 관리: 관리자가 바꾸면 첫 화면·소개·약관에 함께 반영 */
 {
   const ROOT = BASE.replace(/\/api$/, '');
@@ -353,6 +368,10 @@ let acId, acCode;
   ok(g.s === 200 && g.j.editable.phone === '010-5471-8114' && g.j.editable.email === 'feedup@feedup.kr' && g.j.editable.mailOrderNo === '' && g.j.fixed.bizNo === '365-35-01306' && g.j.fixed.company === '좋은하루', 'biz: defaults');
   ok((await call(admin, '/admin/biz', { save: true, phone: '12345', email: 'feedup@feedup.kr' })).s === 400, 'biz: bad phone rejected');
   ok((await call(admin, '/admin/biz', { save: true, phone: '010-5471-8114', email: 'not-mail' })).s === 400, 'biz: bad email rejected');
+  ok((await call(admin, '/admin/biz', { save: true, phone: '010-5471-8114', email: 'a?bcc=x@feedup.kr' })).s === 400, 'biz: email with mailto parameters rejected');
+  ok((await call(admin, '/admin/biz', { save: true, phone: '<b>010</b>', email: 'feedup@feedup.kr' })).s === 400, 'biz: markup in phone rejected');
+  ok((await doc(coachB, 'sys', 'bizinfo', { phone: '000' })).s === 403 && (await doc(admin, 'sys', 'bizinfo', { phone: '000' })).s === 403, 'biz: generic /docs write to sys refused (even admin)');
+  ok((await call(admin, '/admin/biz', { save: true, phone: '010-5471-8114', email: 'feedup@feedup.kr' }, { origin: 'https://evil.example' })).s === 403, 'biz: cross-site save refused');
   ok((await call(admin, '/admin/biz', { save: true, phone: '010-5471-8114', email: 'feedup@feedup.kr', mailOrderNo: '아무거나' })).s === 400, 'biz: bad mail-order number rejected');
   for (const p of ['/', '/about', '/terms']) {
     const t = await page(p);

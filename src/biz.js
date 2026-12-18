@@ -20,7 +20,8 @@ export const BIZ_FIXED = {
 export const BIZ_EDITABLE = { phone: '010-5471-8114', email: 'feedup@feedup.kr', mailOrderNo: '' };
 
 const PHONE = /^0\d{1,2}-\d{3,4}-\d{4}$|^1\d{3}-\d{4}$/;
-const EMAIL = /^[^\s@<>"']{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,}$/i;
+// 영문·숫자와 . _ % + - 만 (mailto: 주소에 ?·& 로 다른 내용이 붙지 않게)
+const EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 // 예: 제2026-용인수지-1234호, 2026-용인수지-01234
 const MAILNO = /^(제\s?)?\d{4}-[가-힣A-Za-z0-9]{2,20}-\d{3,6}(\s?호)?$/;
 
