@@ -39,6 +39,17 @@ ok(/KG이니시스/.test(terms) && !/\[결제대행사명\]/.test(terms), '약�
 ok(/휴대전화번호/.test(terms), '처리방침에 결제창 전달 항목(휴대전화번호) 기재');
 ok(terms.includes('mailto:' + EMAIL) && terms.includes('이메일: ' + EMAIL), '약관 사업자 정보·개인정보 보호책임자 이메일');
 
+// 2026-12-18 대표 지시: 상호/서비스명 구분, 부가세 포함, 무료 체험 없음, 미확정 환불 기준 미게시, 통신판매업 번호 임의 기재 금지
+for (const [name, html] of [['about.html', about], ['index.html (정적)', staticIndex], ['terms.html', terms]]) {
+  ok(/상호: 좋은하루|<th>상호<\/th><td>좋은하루<\/td>/.test(html) && /Feedup/.test(html), name + ' 상호 좋은하루 · 서비스명 Feedup 구분');
+  ok(!/통신판매업 신고번호:? ?(<\/th><td>)?[0-9제]/.test(html), name + ' 통신판매업 신고번호 임의 기재 없음');
+}
+ok(/부가가치세 포함/.test(about) && /부가세 포함/.test(staticIndex) && /부가가치세 포함/.test(terms), '가격 부가세 포함 표시');
+ok(/무료 체험을 제공하지 않습니다/.test(terms) && !/\[14일/.test(terms), '무료 체험 없음');
+ok(!/위약금/.test(terms) && !/일할 계산한 금액을 뺀/.test(terms) && !/960,000/.test(terms), '미확정 환불 기준(위약금·청약철회 제한·일할 공제·예시) 게시 안 함');
+ok(/법률 검토/.test(terms) && /관련 법령/.test(terms), '환불은 관련 법령 + 세부 기준 검토 후 게시 안내');
+ok(/성명: 현주영/.test(terms), '개인정보 보호책임자 성명');
+
 // 미확정 항목 (대표 확정 전까지 [ ] 로 남겨 둠) — 개수만 보고, STRICT=1 이면 실패 처리
 const holes = (s) => s.replace(/<style[\s\S]*?<\/style>/g, '').match(/\[(?: |[^\]<>\n]*○[^\]<>\n]*|[0-9,]+|[^\]<>\n]*\/[^\]<>\n]*)\]/g) || [];
 const left = { 'about.html': holes(about).length, 'index.html': holes(staticIndex).length, 'terms.html': holes(terms).length };

@@ -6,7 +6,7 @@
 <script src="/pay.js?v=2"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FeedUp Golf</title>
-<meta name="description" content="FeedUp은 레슨 코치·아카데미와 선수·학부모를 연결해 레슨 기록, 피드백, 숙제, 연습 기록, 리포트를 관리하는 성장 관리 서비스입니다.">
+<meta name="description" content="Feedup은 레슨 코치·아카데미와 선수·학부모를 연결해 레슨 기록, 피드백, 숙제, 연습 기록, 리포트를 관리하는 성장 관리 서비스입니다.">
 <meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
@@ -519,10 +519,10 @@ body.authed #pubinfo{display:none}
 </div>
 <div id="app"></div>
 <footer id="pubinfo">
-  <p><b>FeedUp</b> · 레슨 코치·아카데미와 선수·학부모를 연결하는 레슨 기록·피드백·성장 관리 서비스. 선수와 보호자는 무료.</p>
-  <details><summary>이용권 요금 (기간마다 1회 결제 · 자동 갱신 없음 · 신용카드)</summary><ul><li data-plan="c20m">개인 코치 · 선수 20명 · 월간 <b>50,000원</b></li><li data-plan="c20y">개인 코치 · 선수 20명 · 연간 <b>400,000원</b></li><li data-plan="c40m">개인 코치 · 선수 40명 · 월간 <b>70,000원</b></li><li data-plan="c40y">개인 코치 · 선수 40명 · 연간 <b>500,000원</b></li><li data-plan="a20m">아카데미 · 선수 20명 · 월간 <b>100,000원</b></li><li data-plan="a20y">아카데미 · 선수 20명 · 연간 <b>900,000원</b></li><li data-plan="a40m">아카데미 · 선수 40명 · 월간 <b>120,000원</b></li><li data-plan="a40y">아카데미 · 선수 40명 · 연간 <b>1,000,000원</b></li></ul><p>아카데미 이용권은 대표 포함 프로 최대 4명. 자세한 내용은 <a href="/about#plans">서비스 소개·요금 안내</a>.</p></details>
+  <p><b>Feedup</b> · 레슨 코치·아카데미와 선수·학부모를 연결하는 레슨 기록·피드백·성장 관리 서비스. 선수와 보호자는 무료.</p>
+  <details><summary>이용권 요금 (부가세 포함 · 기간마다 1회 결제 · 자동 갱신 없음 · 신용카드)</summary><ul><li data-plan="c20m">개인 코치 · 선수 20명 · 월간 <b>50,000원</b></li><li data-plan="c20y">개인 코치 · 선수 20명 · 연간 <b>400,000원</b></li><li data-plan="c40m">개인 코치 · 선수 40명 · 월간 <b>70,000원</b></li><li data-plan="c40y">개인 코치 · 선수 40명 · 연간 <b>500,000원</b></li><li data-plan="a20m">아카데미 · 선수 20명 · 월간 <b>100,000원</b></li><li data-plan="a20y">아카데미 · 선수 20명 · 연간 <b>900,000원</b></li><li data-plan="a40m">아카데미 · 선수 40명 · 월간 <b>120,000원</b></li><li data-plan="a40y">아카데미 · 선수 40명 · 연간 <b>1,000,000원</b></li></ul><p>아카데미 이용권은 대표 포함 프로 최대 4명. 자세한 내용은 <a href="/about#plans">서비스 소개·요금 안내</a>.</p></details>
   <p><a href="/about">서비스 소개·요금</a> · <a href="/terms#terms">이용약관</a> · <a href="/terms#paid">환불 규정</a> · <a href="/terms#privacy"><b>개인정보 처리방침</b></a></p>
-  <p>상호: FeedUp · 대표자: [ ] · 사업자등록번호: [ ] · 통신판매업 신고번호: [ ]<br>주소: [ ] · 고객센터: <a href="mailto:feedup@feedup.kr">feedup@feedup.kr</a></p>
+  <p>상호: 좋은하루 · 서비스명: Feedup · 대표자: 현주영 · 사업자등록번호: [ ] · 통신판매업 신고번호: [신고 확인 후 기재]<br>사업장 주소: [ ] · 고객센터: <a href="mailto:feedup@feedup.kr">feedup@feedup.kr</a></p>
 </footer>
 <script>
 
@@ -1411,7 +1411,7 @@ function subCard(){
   if(v.requested){const rp=(b.plans||[]).find(x=>x.id===v.requested.plan);h+='<p style="margin:10px 0 0;font-size:14px">신청한 요금제: <b>'+esc(rp?rp.name:'')+'</b> ('+won(rp&&rp.price)+')<br><span class="muted" style="font-size:13px">관리자가 확인한 뒤 입금 안내를 드리고, 입금이 확인되면 이용이 시작돼요.</span></p><button class="btn ghost sm" data-act="plancancel" style="margin-top:10px">신청 취소</button>';}
   const plans=(b.plans||[]).filter(x=>x.kind==='coach'),pay=!!(S.pay&&S.pay.enabled);
   h+='<div style="margin-top:12px">'+plans.map(x=>'<div class="prow"><span><b>'+esc(x.name.replace('개인 코치 · ',''))+'</b><br><span class="num" style="font-size:15px">'+won(x.price)+'</span><span class="muted" style="font-size:12.5px"> / '+(x.months===12?'1년':'1개월')+'</span></span>'+(pay?'<button class="rbtn" data-act="paynow" data-v="'+x.id+'">'+(v.ok&&v.plan===x.id?'연장 결제':'결제')+'</button>':'<button class="rbtn" data-act="planreq" data-v="'+x.id+'"'+(v.requested&&v.requested.plan===x.id?' disabled':'')+'>'+(v.ok&&v.plan===x.id?'연장 신청':'신청')+'</button>')+'</div>').join('')+'</div>';
-  h+='<p class="muted" style="font-size:12.5px;margin:10px 0 0">'+(pay?(S.pay.test?'<b>테스트 결제</b>예요. 관리자에게만 보이고 실제로 출금되지 않아요. ':'카드로 결제하면 바로 이용이 시작되고, 남은 기간이 있으면 그 뒤로 연장돼요. '):'앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드려요. ')+'아카데미(프로 여러 명)는 아래 아카데미에서 만들어 주세요.</p></div>';
+  h+='<p class="muted" style="font-size:12.5px;margin:10px 0 0">'+(pay?(S.pay.test?'<b>테스트 결제</b>예요. 관리자에게만 보이고 실제로 출금되지 않아요. ':'카드로 결제하면 바로 이용이 시작되고, 남은 기간이 있으면 그 뒤로 연장돼요. '):'앱 안 결제는 아직 없어요. 신청하면 관리자가 확인 후 계좌이체로 안내드려요. ')+'가격은 부가세 포함이에요. 아카데미(프로 여러 명)는 아래 아카데미에서 만들어 주세요.</p></div>';
   return h;
 }
 function academyCard(){
