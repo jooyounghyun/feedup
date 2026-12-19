@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<script src="/i18n.js?v=3"></script>
+<script src="/i18n.js?v=4"></script>
 <script src="/pay.js?v=2"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FeedUp Golf</title>
@@ -823,7 +823,7 @@ function render(){
     if(S.mode==='parent'&&!parentEnabled())S.mode='player';
     const valid=S.mode==='coach'?['inbox','lessons','players','report','me']:S.mode==='parent'?['kid','report','me']:['today','lessons','rounds','report','me'];
     if(!valid.includes(S.tab))S.tab=valid[0];
-    html=S.round?vRoundEdit():S.lesson?vLessonEdit():S.hwEdit?vHwEdit():header()+'<main class="wrap">'+view()+'</main>'+tabbar();
+    html=S.round?vRoundEdit():S.lesson?vLessonEdit():S.hwEdit?vHwEdit():header()+'<main class="wrap">'+minorBar()+view()+'</main>'+tabbar();
   }
   if(S.termsView)html+='<div class="tview" role="dialog" aria-label="약관 및 정책"><div class="tbar"><b>약관 및 정책</b><button data-act="closeterms">닫기</button></div><iframe src="/terms#'+S.termsView+'" title="약관 및 정책"></iframe></div>';
   if(S.viewer)html+='<div class="viewer" data-act="closeviewer" role="dialog" aria-label="크게 보기"><button class="vclose" data-act="closeviewer" aria-label="닫기">'+I.x+'</button>'+(S.viewer.type==='video'?'<video src="'+mediaUrl(S.viewer.key)+'" controls autoplay playsinline></video>':'<img src="'+mediaUrl(S.viewer.key)+'" alt="레슨 사진">')+'</div>';
@@ -872,12 +872,22 @@ function agBlock(){
     (a.age==='u14'?'<div class="agg"><p>만 14세 미만은 보호자의 동의가 필요해요. Feedup이 보호자 이메일로 동의 안내를 보내고, 보호자가 회신해 동의가 확인되면 이용할 수 있어요.</p><input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="margin-top:8px">'+row('gok','[필수] 보호자 동의 확인을 위해 보호자 이름·이메일을 Feedup에 알려요','')+'</div>':'')+'</div>';
 }
 // 만 14세 미만: 보호자 동의 확인 전에는 대기 화면 (서버도 쓰기를 막아요)
-function minorWait(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
+// 신규 가입 확인 대기·거부: 대기 화면. 기존 회원(확인 기록 없음·소급 확인 중): 기존 기록은 보이고 새 기록 작성만 제한 (서버도 막아요)
+function minorWait(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&!c.retro&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
+function minorLimited(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&c.gstatus!=='confirmed')&&!minorWait();}
+function minorBar(){if(!minorLimited())return '';const c=Store.data.consents[ME]||{},pend=c.gstatus==='pending',a=S.ag||{},ist='width:100%;height:46px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--card);margin-top:8px';
+  return '<div class="card" style="border:1.5px solid var(--ink);margin-bottom:12px"><p style="font-weight:800;margin:0 0 6px">'+(pend?'보호자 동의를 확인하고 있어요':'보호자 동의 확인이 필요해요')+'</p>'+
+    '<p class="muted" style="font-size:13.5px;line-height:1.6;margin:0">만 14세 미만 회원은 보호자(법정대리인)의 동의가 확인되어야 새 기록을 쓰거나 바꿀 수 있어요. 지금까지의 기록 보기와 탈퇴는 그대로 할 수 있어요.</p>'+
+    (pend?'<p class="muted" style="font-size:13.5px;margin:8px 0">보호자 이메일: <b>'+esc(maskMail(c.guardian&&c.guardian.email))+'</b></p><p class="muted" style="font-size:13.5px;margin:0 0 10px">Feedup이 보호자 이메일로 동의 안내를 보내고, 회신을 확인해요.</p><button class="btn sm" data-act="minorcheck">확인됐는지 다시 보기</button>'
+      :(c.gstatus==='rejected'?'<p class="muted" style="font-size:13.5px;margin:8px 0 0">보호자 동의가 확인되지 않았어요. 보호자 정보를 다시 알려 주면 다시 확인할게요.</p>':'')+
+      '<input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off" style="'+ist+'"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="'+ist+'">'+
+      '<button class="btn sm" data-act="gsubmit" style="margin-top:10px">보호자 동의 요청하기</button>')+
+    '<p class="muted" style="font-size:12.5px;margin:10px 0 0">문의: feedup@feedup.kr</p></div>';}
 function maskMail(e){e=String(e||'');const i=e.indexOf('@');return i>1?e[0]+'*'.repeat(Math.min(6,i-1))+e.slice(i):e;}
 function vMinorWait(){const c=Store.data.consents[ME]||{},rej=c.gstatus==='rejected';
   return '<div class="onb"><div class="in"><h1 class="logo">FeedUp.</h1>'+
     (rej?'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의가 확인되지 않았어요</p><p class="hint">보호자 동의가 확인되지 않아 이용할 수 없어요. 입력한 보호자 정보는 삭제했어요. 다시 가입하려면 고객센터로 문의해 주세요.</p>'
-      :'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의를 기다리고 있어요</p><p class="hint">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 바로 이용할 수 있어요.</p><p class="hint">보호자 이메일: <b>'+esc(maskMail(c.guardian&&c.guardian.email))+'</b></p><p class="hint">가입일로부터 5일 안에 확인되지 않으면 가입이 취소되고, 입력한 보호자 정보는 삭제돼요.</p>')+
+      :'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의를 기다리고 있어요</p><p class="hint">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 바로 이용할 수 있어요.</p><p class="hint">보호자 이메일: <b>'+esc(maskMail(c.guardian&&c.guardian.email))+'</b></p><p class="hint">동의가 확인되지 않으면 가입이 취소되고, 입력한 보호자 정보는 삭제돼요.</p>')+
     '<p class="hint">문의: feedup@feedup.kr</p><button class="go ready" data-act="minorcheck">확인됐는지 다시 보기</button><div class="foot"><button data-act="logout"><b>로그아웃</b></button></div></div></div>';}
 function vConsent(){
   return '<div class="onb"><div class="in"><div style="display:flex;justify-content:flex-end;margin:-6px 0 10px">'+LSW()+'</div>'+spChip()+'<h1 class="logo">FeedUp.</h1>'+
@@ -2000,7 +2010,9 @@ document.addEventListener('click',async e=>{
     case'agall':{const on=!(S.ag.terms&&S.ag.privacy&&S.ag.overseas);S.ag.terms=S.ag.privacy=S.ag.overseas=on;render();break;}
     case'agage':S.ag.age=v;render();break;
     case'terms':S.termsView=v;render();break;
-    case'minorcheck':try{await Store.load();}catch(e){}if(minorWait())toast('아직 확인 중이에요. 확인되면 바로 이용할 수 있어요.');render();break;
+    case'gsubmit':{const gn=(S.ag.gname||'').trim(),ge=(S.ag.gemail||'').trim();if(!gn||!/^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(ge)){toast('보호자 이름과 이메일을 확인해 주세요.');break;}
+      try{await API.req('/consent/guardian',{method:'POST',body:{gname:gn,gemail:ge}});await Store.load();toast('보호자 동의 요청을 보냈어요. Feedup이 보호자에게 안내 메일을 보내요.');}catch(err){toast(err.message);}render();break;}
+    case'minorcheck':try{await Store.load();}catch(e){}if(minorWait()||minorLimited())toast('아직 확인 중이에요. 확인되면 바로 이용할 수 있어요.');render();break;
     case'closeterms':S.termsView=null;render();break;
     case'consent':{
       if(!agOk()){S.authErr='필수 항목에 모두 동의해 주세요.';render();break;}

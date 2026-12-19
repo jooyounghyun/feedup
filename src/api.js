@@ -116,11 +116,19 @@ async function newSession(env, userId) {
   return sessCookie(token, SESSION_DAYS * 86400);
 }
 const GUARDIAN_EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
-// 보호자 동의 확인 전(또는 거부된) 만 14세 미만 회원인지
+// 만 14세 미만 중 법정대리인 동의 확인 기록이 없는 회원인지 (확인 대기·거부·기존 가입자 모두).
+// 이런 회원은 새 기록 작성 등 개인정보 처리가 따르는 쓰기를 막고, 기존 기록 조회(GET)·탈퇴·보호자 동의 요청만 허용해요.
+// 기존 회원의 자료는 자동으로 지우지 않아요 (2026-12-18 대표 지시)
 async function minorBlocked(env, ME) {
   const c = await getDoc(env, 'consents', ME);
-  return !!(c && c.age14 === false && (c.gstatus === 'pending' || c.gstatus === 'rejected'));
+  return !!(c && c.age14 === false && c.gstatus !== 'confirmed');
 }
+// 동의 이력: 동의서를 덮어쓸 때 이전 동의의 요지(버전·일시·나이 구분·보호자 확인 상태)를 남겨요. 보호자 연락처는 남기지 않아요
+function consentSnap(c) {
+  return { version: c.version || null, at: c.at || null, age14: c.age14, gstatus: c.gstatus || (c.age14 === false ? 'legacy' : null),
+    gconfirmAt: (c.gconfirm && c.gconfirm.at) || null, gconfirmVersion: (c.gconfirm && c.gconfirm.version) || null, replacedAt: Date.now() };
+}
+const withHistory = (prev, next) => (prev ? { ...next, history: [...(prev.history || []), consentSnap(prev)].slice(-20) } : next);
 function checkAgree(a) {
   a = a || {};
   if (!a.terms || !a.privacy || !a.overseas) return { err: '필수 약관에 모두 동의해 주세요.' };
@@ -759,7 +767,31 @@ async function giveConsent(env, ME, b) {
   // 만 14세 미만으로 가입한 회원이 스스로 '만 14세 이상'으로 바꿔 보호자 확인을 건너뛰지 못하게 해요(바뀌었으면 고객센터에서 확인)
   const prev = await getDoc(env, 'consents', ME);
   if (prev && prev.age14 === false && ag.ok.age14) return fail('만 14세 미만으로 가입한 계정은 나이 확인을 직접 바꿀 수 없어요. 문의: feedup@feedup.kr', 403);
-  await putDoc(env, 'consents', ME, ag.ok, { owner: ME });
+  let next = ag.ok;
+  if (prev && prev.age14 === false && next.age14 === false) {
+    // 기존 가입(확인 기록 없음)·소급 확인 중이던 회원은 소급 절차로 이어가요 (가입 취소 대상 아님)
+    if (prev.retro || !prev.gstatus) next = { ...next, retro: true };
+    // 재동의(약관 버전 변경 등) 때 같은 보호자로 이미 확인된 회원은 이용을 막지 않고, 새 버전 보호자 재확인 필요로 표시만 해요
+    if (prev.gstatus === 'confirmed' && prev.guardian && prev.guardian.email && prev.guardian.email === next.guardian.email) {
+      next = { ...next, gstatus: 'confirmed', gconfirm: prev.gconfirm, greconfirm: !prev.gconfirm || prev.gconfirm.version !== TERMS_VERSION };
+      delete next.greqAt;
+    }
+  }
+  await putDoc(env, 'consents', ME, withHistory(prev, next), { owner: ME });
+  return J({ ok: true });
+}
+// 보호자 동의 요청(소급 포함): 기존 가입·거부된 기존 회원·확인 대기 회원이 보호자 이름·이메일을 (다시) 알려요
+async function guardianRequest(env, ME, b) {
+  const c = await getDoc(env, 'consents', ME);
+  if (!c || c.age14 !== false) return fail('만 14세 미만 회원만 쓸 수 있어요.', 404);
+  if (c.gstatus === 'confirmed') return fail('이미 보호자 동의가 확인됐어요.');
+  const retro = !!(c.retro || !c.gstatus);
+  if (c.gstatus === 'rejected' && !retro) return fail('보호자 동의가 확인되지 않은 신규 가입이에요. 고객센터로 문의해 주세요: feedup@feedup.kr', 403);
+  const name = str(b.gname, 30).trim(), email = str(b.gemail, 120).trim().toLowerCase();
+  if (!name || !GUARDIAN_EMAIL.test(email)) return fail('보호자 이름과 이메일을 확인해 주세요.');
+  const next = { ...c, guardian: { name, email }, gstatus: 'pending', greqAt: Date.now(), retro };
+  delete next.grejectAt;
+  await putDoc(env, 'consents', ME, withHistory(c, next), { owner: ME });
   return J({ ok: true });
 }
 async function deleteAccount(req, env, user) {
@@ -798,34 +830,78 @@ async function purgeUser(env, userId) {
 }
 
 /* ---------------- 만 14세 미만 보호자 동의 확인 (관리자) ---------------- */
+// 관리자: 만 14세 미만 보호자 동의 확인 (A안: 보호자 이메일 회신 확인, 수작업)
+// 증빙은 회원이 볼 수 없는 별도 기록 gproof/<회원ID> 에: 안내 메일 발송·회신 수신·확인 일시와 방법, 원본 메일 보관 위치, 관리자 내부 메모.
+// 회원 본인의 동의서(consents)에는 상태와 확인 일시·방법만 남겨요. 자동 삭제는 하지 않아요 (확인 기한·파기 시점은 법률 검토 대상)
+const MINOR_DEADLINE_DAYS = 5; // ⚖️ 법률 검토 전 임시 안내 기준 (자동 처리 없음)
+const DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/; // 한국 시간 "YYYY-MM-DDTHH:MM"
+const dtMs = (v) => (DT.test(String(v || '')) ? Date.parse(v + ':00+09:00') : NaN);
 async function adminMinors(env, admin, b) {
   if (b && b.action) {
     const id = str(b.id, 40);
     if (!/^u_[a-z0-9]{4,40}$/.test(id)) return fail('대상을 찾지 못했어요.', 404);
     const c = await getDoc(env, 'consents', id);
     if (!c || c.age14 !== false) return fail('만 14세 미만 회원이 아니에요.', 404);
-    const memo = str(b.memo, 200);
-    if (b.action === 'confirm') {
+    const proof = (await getDoc(env, 'gproof', id)) || { events: [] };
+    const memo = str(b.memo, 300), now = Date.now(), g = c.guardian || {};
+    const ev = { what: b.action, at: now, by: admin.email, status: c.gstatus || 'legacy', version: c.version || null };
+    const at = (k, need) => { const t = dtMs(b[k]); if (!Number.isFinite(t)) return need ? null : undefined; return t > now + 5 * 60e3 ? null : t; };
+    let next = null;
+    if (b.action === 'mailsent') {
+      if (c.gstatus !== 'pending' || !g.email) return fail('확인 대기 중인 회원에게만 기록할 수 있어요.');
+      const sentAt = at('sentAt', true);
+      if (!sentAt) return fail('발송 일시를 확인해 주세요 (미래 시각 불가).');
+      Object.assign(ev, { sentAt, to: g.email, from: str(b.from, 120) || 'feedup@feedup.kr', ref: str(b.ref, 200), memo });
+    } else if (b.action === 'confirm') {
       const method = ['email', 'phone'].includes(b.method) ? b.method : null;
       if (!method) return fail('확인 방법을 골라 주세요.');
-      if (c.gstatus === 'rejected' || !c.guardian) return fail('보호자 정보가 없어요. 다시 동의를 받아야 해요.');
-      await putDoc(env, 'consents', id, { ...c, gstatus: 'confirmed', gconfirm: { at: Date.now(), method, memo } }, { owner: id });
+      if (c.gstatus === 'confirmed') return fail('이미 확인된 회원이에요.');
+      if (c.gstatus === 'rejected' || !(g.email || g.phone)) return fail('보호자 정보가 없어요. 다시 동의를 받아야 해요.');
+      const replyAt = at('replyAt', true);
+      if (!replyAt) return fail(method === 'email' ? '보호자 회신 메일을 받은 일시를 확인해 주세요 (미래 시각 불가).' : '보호자와 통화한 일시를 확인해 주세요 (미래 시각 불가).');
+      const replyFrom = str(b.replyFrom, 120).trim().toLowerCase();
+      if (method === 'email' && !GUARDIAN_EMAIL.test(replyFrom)) return fail('회신 보낸 이메일 주소를 확인해 주세요.');
+      const ref = str(b.ref, 200).trim();
+      if (method === 'email' && !ref) return fail('회신 메일 보관 위치(메일 제목·보관함 등)를 적어 주세요.');
+      Object.assign(ev, { method, replyAt, replyFrom: replyFrom || null, matches: method === 'email' ? replyFrom === g.email : null, ref, memo, guardianName: g.name || null });
+      const gconfirm = { at: now, method, version: c.version || null };
+      next = { ...c, gstatus: 'confirmed', gconfirm, greconfirm: false };
+      delete next.greject; delete next.grejectAt;
     } else if (b.action === 'reject') {
-      // 동의 거부·기한 내 미확인: 보호자 정보 파기, 이용은 계속 막힘
-      await putDoc(env, 'consents', id, { ...c, gstatus: 'rejected', guardian: null, grejectAt: Date.now(), greject: { memo } }, { owner: id });
+      if (c.gstatus === 'confirmed') return fail('확인된 회원은 거부로 바꿀 수 없어요.');
+      // 동의 거부·미확인: 회원 동의서의 보호자 정보 파기. 증빙에 남은 보호자 연락처도 지워요(일시·방법만 남김). 이용 제한은 계속
+      Object.assign(ev, { memo });
+      next = { ...c, gstatus: 'rejected', guardian: null, grejectAt: now };
+      delete next.greject;
+      proof.events = (proof.events || []).map((e) => ({ ...e, to: e.to ? '(파기)' : undefined, replyFrom: e.replyFrom ? '(파기)' : undefined, guardianName: e.guardianName ? '(파기)' : undefined }));
     } else if (b.action === 'delete') {
-      if (!(c.gstatus === 'pending' || c.gstatus === 'rejected')) return fail('동의 확인 전이거나 거부된 회원만 가입 취소할 수 있어요.');
+      // 신규 가입 신청만 관리자가 취소할 수 있어요. 기존 회원(소급 확인 대상)의 자료는 지우지 않아요 (본인 탈퇴만)
+      if (c.retro || !c.gstatus) return fail('기존 회원은 관리자가 삭제하지 않아요. 이용 제한만 유지되고, 탈퇴는 본인이 할 수 있어요.');
+      if (!(c.gstatus === 'pending' || c.gstatus === 'rejected')) return fail('동의 확인 전이거나 거부된 신규 가입만 취소할 수 있어요.');
       await purgeUser(env, id.slice(2));
     } else return fail('지원하지 않는 작업이에요.');
+    if (b.action !== 'delete') {
+      proof.events = [...(proof.events || []), Object.fromEntries(Object.entries(ev).filter(([, v]) => v !== undefined))].slice(-50);
+      await putDoc(env, 'gproof', id, proof, { owner: id }); // owner: 탈퇴·가입 취소 때 함께 삭제 (보관 기간은 법률 검토 대상)
+      if (next) {
+        const { greject, ...clean } = next; // 이전 버전이 남긴 내부 메모 필드 정리
+        if (clean.gconfirm) clean.gconfirm = { at: clean.gconfirm.at, method: clean.gconfirm.method, version: clean.gconfirm.version || null };
+        await putDoc(env, 'consents', id, clean, { owner: id });
+      }
+    }
   }
   const rows = (await env.DB.prepare("SELECT d.id, d.data, u.email, u.created FROM docs d LEFT JOIN users u ON ('u_' || u.id) = d.id WHERE d.col='consents' AND json_extract(d.data,'$.age14') = 0").all()).results || [];
-  const names = {};
+  const names = {}, proofs = {};
   for (const r of (await env.DB.prepare("SELECT id, json_extract(data,'$.name') AS name FROM docs WHERE col='profiles' AND id IN (SELECT id FROM docs WHERE col='consents' AND json_extract(data,'$.age14') = 0)").all()).results || []) names[r.id] = r.name;
+  for (const r of (await env.DB.prepare("SELECT id, data FROM docs WHERE col='gproof'").all()).results || []) proofs[r.id] = JSON.parse(r.data);
   const list = rows.map((r) => {
-    const c = JSON.parse(r.data);
-    return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', guardian: c.guardian || null, greqAt: c.greqAt || c.at || null, gconfirm: c.gconfirm || null, grejectAt: c.grejectAt || null };
-  }).sort((a, b) => (b.greqAt || 0) - (a.greqAt || 0));
-  return J({ minors: list, deadlineDays: 5 });
+    const c = JSON.parse(r.data), ev = (proofs[r.id] && proofs[r.id].events) || [];
+    const last = (w) => [...ev].reverse().find((e) => e.what === w) || null;
+    return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', retro: !!(c.retro || !c.gstatus),
+      guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, grejectAt: c.grejectAt || null,
+      mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev };
+  }).sort((a, b) => (b.greqAt || b.consentAt || 0) - (a.greqAt || a.consentAt || 0));
+  return J({ minors: list, deadlineDays: MINOR_DEADLINE_DAYS, deadlineReview: true });
 }
 
 /* ---------------- admin ---------------- */
@@ -1130,7 +1206,7 @@ export async function onRequest({ request: req, env, params }) {
     if (!user) return fail('로그인이 필요해요.', 401);
     const ME = 'u_' + user.id;
     // 보호자 동의 확인 전 만 14세 미만: 읽기·동의·탈퇴·로그아웃만 가능
-    if (m !== 'GET' && !['/consent', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME)))
+    if (m !== 'GET' && !['/consent', '/consent/guardian', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME)))
       return fail('보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
 
     if (path === '/me' && m === 'GET') return J({ user, me: ME, admin: await isAdmin(env, user) });
@@ -1171,6 +1247,7 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/join' && m === 'POST') return await joinCode(env, ME, await body(req));
     if (path === '/pcode' && m === 'POST') return await makePcode(env, ME);
     if (path === '/consent' && m === 'POST') return await giveConsent(env, ME, await body(req));
+    if (path === '/consent/guardian' && m === 'POST') return await guardianRequest(env, ME, await body(req));
     if (path === '/account/delete' && m === 'POST') return await deleteAccount(req, env, user);
     if (path === '/media' && m === 'POST') return await mediaPut(req, env, ME, new URL(req.url));
     if (path === '/upload/start' && m === 'POST') return await bigStart(env, ME, await body(req));

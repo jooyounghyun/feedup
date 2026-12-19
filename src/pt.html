@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<script src="/i18n.js?v=3"></script>
+<script src="/i18n.js?v=4"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#FFFFFF">
@@ -1042,9 +1042,19 @@ function ovViewer(o){
 /* ---------- 렌더 ---------- */
 const app=document.getElementById('app');
 const OV={bodyadd:ovBodyAdd,compare:ovCompare,viewer:ovViewer,sets:ovSets,pain:ovPain,detail:ovDetail,library:ovLibrary,custom:ovCustom,session:ovSession,addInbody:ovInbodyAdd,meal:ovMeal,alerts:ovAlerts,member:ovMember,pkg:ovPkg,addclass:ovAddClass,classact:ovClassAct,renew:ovRenew,feedback:ovFeedback};
-function minorWait(){const c=Store.data.consents&&Store.data.consents[ME];return !!(c&&c.age14===false&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
+// 신규 가입 확인 대기·거부: 대기 화면. 기존 회원(확인 기록 없음·소급 확인 중): 기존 기록은 보이고 새 기록 작성만 제한 (서버도 막아요)
+function minorWait(){const c=Store.data.consents&&Store.data.consents[ME];return !!(c&&c.age14===false&&!c.retro&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
+function minorLimited(){const c=Store.data.consents&&Store.data.consents[ME];return !!(c&&c.age14===false&&c.gstatus!=='confirmed')&&!minorWait();}
+function minorBar(){if(!minorLimited())return '';const c=Store.data.consents[ME]||{},pend=c.gstatus==='pending',a=S.ag||{};
+  return '<div class="card pad" style="margin:12px 16px;border:1.5px solid var(--ink)"><p style="font-weight:800;margin:0 0 6px">'+(pend?'보호자 동의를 확인하고 있어요':'보호자 동의 확인이 필요해요')+'</p>'+
+    '<p class="ds" style="font-size:13.5px;margin:0">만 14세 미만 회원은 보호자(법정대리인)의 동의가 확인되어야 새 기록을 쓰거나 바꿀 수 있어요. 지금까지의 기록 보기와 탈퇴는 그대로 할 수 있어요.</p>'+
+    (pend?'<p class="ds" style="font-size:13.5px;margin:8px 0 10px">보호자 이메일로 동의 안내를 보내고, 회신을 확인해요.</p><button class="btn ghost" data-a="minorcheck">확인됐는지 다시 보기</button>'
+      :(c.gstatus==='rejected'?'<p class="ds" style="font-size:13.5px;margin:8px 0 0">보호자 동의가 확인되지 않았어요. 보호자 정보를 다시 알려 주면 다시 확인할게요.</p>':'')+
+      '<input class="inp" data-f="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off" style="margin-top:8px"><input class="inp" type="email" data-f="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="margin-top:8px">'+
+      '<button class="btn" data-a="gsubmit" style="margin-top:10px">보호자 동의 요청하기</button>')+
+    '<p class="ds" style="font-size:12.5px;margin:10px 0 0">문의: feedup@feedup.kr</p></div>';}
 function vMinorWait(){const c=Store.data.consents[ME]||{},rej=c.gstatus==='rejected';
-  return '<div class="onb"><h1 class="logo">FeedUp.</h1>'+(rej?'<p><b>보호자 동의가 확인되지 않았어요</b></p><p class="muted">입력한 보호자 정보는 삭제했어요. 다시 가입하려면 고객센터로 문의해 주세요.</p>':'<p><b>보호자 동의를 기다리고 있어요</b></p><p class="muted">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 이용할 수 있어요. 가입일로부터 5일 안에 확인되지 않으면 가입이 취소되고 보호자 정보는 삭제돼요.</p>')+'<p class="muted">문의: feedup@feedup.kr</p><button class="btn" data-a="minorcheck">확인됐는지 다시 보기</button> <button class="btn" data-a="logout">로그아웃</button></div>';}
+  return '<div class="onb"><h1 class="logo">FeedUp.</h1>'+(rej?'<p><b>보호자 동의가 확인되지 않았어요</b></p><p class="muted">입력한 보호자 정보는 삭제했어요. 다시 가입하려면 고객센터로 문의해 주세요.</p>':'<p><b>보호자 동의를 기다리고 있어요</b></p><p class="muted">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 이용할 수 있어요. 동의가 확인되지 않으면 가입이 취소되고 보호자 정보는 삭제돼요.</p>')+'<p class="muted">문의: feedup@feedup.kr</p><button class="btn" data-a="minorcheck">확인됐는지 다시 보기</button> <button class="btn" data-a="logout">로그아웃</button></div>';}
 function render(){
   let ov=document.getElementById('ov');
   if(S.loading){app.innerHTML='<div class="onb" style="text-align:center;color:var(--muted)">불러오는 중…</div>';return;}
@@ -1059,7 +1069,7 @@ function render(){
   const valid=S.mode==='member'?['today','lessons','inbody','report','me']:['members','schedule','library','report','me'];
   if(!valid.includes(S.tab))S.tab=valid[0];
   const body={today:vToday,lessons:vLessons,inbody:vInbody,report:vReport,me:vMe,members:vMembers,schedule:vSchedule,library:vLibrary}[S.tab];
-  app.innerHTML=(golfAdmin?'<div style="background:#0B0B0C;color:#fff;font-size:12px;font-weight:700;text-align:center;padding:7px 12px;line-height:1.5">관리자 보기 · 골프 계정으로 PT를 보고 있어요. 트레이너·회원 연결은 PT로 가입한 계정으로 테스트해 주세요. <a href="/admin.html" style="color:#9DB8FF">관리자로</a></div>':'')+header()+'<main>'+body()+'</main>'+tabbar();
+  app.innerHTML=(golfAdmin?'<div style="background:#0B0B0C;color:#fff;font-size:12px;font-weight:700;text-align:center;padding:7px 12px;line-height:1.5">관리자 보기 · 골프 계정으로 PT를 보고 있어요. 트레이너·회원 연결은 PT로 가입한 계정으로 테스트해 주세요. <a href="/admin.html" style="color:#9DB8FF">관리자로</a></div>':'')+header()+'<main>'+minorBar()+body()+'</main>'+tabbar();
   const top=S.ov[S.ov.length-1];
   if(top){
     const html=OV[top.type](top);
@@ -1083,7 +1093,9 @@ document.addEventListener('click',async e=>{
     case'ag':S.ag[v]=!S.ag[v];render();break;
     case'agall':{const on=!(S.ag.terms&&S.ag.privacy&&S.ag.overseas);S.ag.terms=S.ag.privacy=S.ag.overseas=on;render();break;}
     case'agage':S.ag.age=v;render();break;
-    case'minorcheck':try{await Store.load();}catch(x){}if(minorWait())toast('아직 확인 중이에요.');render();break;
+    case'minorcheck':try{await Store.load();}catch(x){}if(minorWait()||minorLimited())toast('아직 확인 중이에요.');render();break;
+    case'gsubmit':{const gn=(S.ag.gname||'').trim(),ge=(S.ag.gemail||'').trim();if(!gn||!/^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(ge)){toast('보호자 이름과 이메일을 확인해 주세요.');break;}
+      try{await API.req('/consent/guardian',{method:'POST',body:{gname:gn,gemail:ge}});await Store.load();toast('보호자 동의 요청을 보냈어요. Feedup이 보호자에게 안내 메일을 보내요.');}catch(x){toast(x.message);}render();break;}
     case'auth':{const su=S.auth==='signup',D=S.drafts;S.err='';
       if(!(D.email||'').trim()||!(D.pw||'')){S.err='이메일과 비밀번호를 넣어 주세요.';render();break;}
       if(su&&!(D.name||'').trim()){S.err='이름을 넣어 주세요.';render();break;}
