@@ -444,9 +444,11 @@ const PUSH={
     const reg=await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready;
     const {key}=await API.req('/push/key');
     const raw=atob(key.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-key.length%4)%4));
-    let sub=await reg.pushManager.getSubscription();
-    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(raw,c=>c.charCodeAt(0))});
-    await API.req('/push/sub',{method:'POST',body:{sub:sub.toJSON(),lang:window.FU_I18N?FU_I18N.lang:'ko'}});PUSH.st='on';
+    let sub=await reg.pushManager.getSubscription(),fresh=false;
+    if(!sub){sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(raw,c=>c.charCodeAt(0))});fresh=true;}
+    // 서버가 거절하면(예: 보호자 동의 확인 전 만 14세 미만) 이번에 새로 만든 브라우저 구독만 되돌려요
+    try{await API.req('/push/sub',{method:'POST',body:{sub:sub.toJSON(),lang:window.FU_I18N?FU_I18N.lang:'ko'}});}catch(e){if(fresh){try{await sub.unsubscribe();}catch(_){}}throw e;}
+    PUSH.st='on';
   },
   async off(){
     const r=await navigator.serviceWorker.getRegistration();const sub=r&&await r.pushManager.getSubscription();

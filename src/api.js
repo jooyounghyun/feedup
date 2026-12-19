@@ -129,8 +129,9 @@ async function minorBlocked(env, ME, user) {
   return true;
 }
 // 보호자 동의가 확인되지 않은 만 14세 미만(기존 회원 포함)은 가입 당시 동의 범위에 없던 새 처리를 할 수 없어요:
-// 유료 이용 신청·결제(구매자 정보 수집, 미성년자 계약), 무료 체험 시작(체험 기록 수집). 기존 기능 이용은 그대로
-const MINOR_NEW_PROCESSING = ['/trial/start', '/pay/prepare']; // 유료 이용 신청(/billing/request)은 신청 취소를 빼고 아래 경로에서 확인
+// 유료 이용 신청·결제(구매자 정보 수집, 미성년자 계약), 무료 체험 시작(체험 기록 수집), 앱 알림 새 구독(기기별 웹 푸시 주소, 대표 결정 2026-12-19).
+// 기존 기능 이용은 그대로, 이미 켠 알림과 알림 끄기도 그대로
+const MINOR_NEW_PROCESSING = ['/trial/start', '/pay/prepare', '/push/sub']; // 유료 이용 신청(/billing/request)은 신청 취소를 빼고 아래 경로에서 확인
 async function minorNeedsConsent(env, ME) {
   const c = await getDoc(env, 'consents', ME);
   return !!(c && c.age14 === false && c.gstatus !== 'confirmed');

@@ -229,6 +229,8 @@ for (const L of [L1, L2, G1, G2]) ok((await q('SELECT 1 FROM users WHERE id=?', 
 /* M12. 최종 보완 지시 (2026-12-19): 기존 회원 명시적 거부 → 동의 확인 전까지 작성·수정 제한, 조회·탈퇴 유지, 확인 시 재개.
    확인 기록 없는 기존 회원은 기존 이용 유지 + 동의가 필요한 새 처리(유료 신청·결제·무료 체험)만 제한. 자동 삭제 대상 0 */
 const NEWP = '만 14세 미만 회원은 보호자 동의가 확인된 뒤';
+// 운영에서 이미 알림을 켜 둔 기존 회원 흉내 (구독 1건)
+const putOld = (me) => env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES('pushsub',?,?,NULL,NULL,?,?)").bind('pold' + RUN, me, JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/old', keys: { p256dh: 'x', auth: 'y' }, lang: 'ko', at: Date.now() }), Date.now()).run();
 // (a) 거부된 기존 회원 G1: 새 기록·기존 기록 수정 모두 막힘, 조회 가능
 const g1rec = G1.me + '__2026-12-05';
 ok((await call(G1, '/docs', { op: 'set', col: 'logs', id: G1.me + '__2026-12-06', data: { date: '2026-12-06' } })).s === 403, 'M12 refused legacy: new record blocked');
@@ -256,9 +258,15 @@ const b2c = await call(G2, '/billing/request', { plan: 'c20m', cancel: true });
 ok(!(b2c.j.error || '').includes(NEWP), 'M12 plan request cancel not blocked');
 const p2 = await call(G2, '/pay/prepare', { plan: 'c20m' });
 ok(p2.s === 403 && (p2.j.error || '').includes(NEWP), 'M12 unconfirmed legacy: payment needs guardian consent');
+await putOld(G2.me);
+const ps2 = await call(G2, '/push/sub', { sub: { endpoint: 'https://fcm.googleapis.com/fcm/send/x' + RUN, keys: { p256dh: 'x', auth: 'y' } } });
+ok(ps2.s === 403 && (ps2.j.error || '').includes(NEWP), 'M12 unconfirmed legacy: new push subscription needs guardian consent');
+ok(!((await call(G2, '/push/unsub', { endpoint: 'https://fcm.googleapis.com/fcm/send/x' + RUN })).j.error || '').includes(NEWP), 'M12 push unsubscribe not blocked');
+ok((await q("SELECT COUNT(*) AS n FROM docs WHERE col='pushsub' AND owner=?", G2.me))[0].n === 1, 'M12 existing push subscription kept (not deleted)');
 // 확인된 만 14세 미만은 이 제한 없음
 const t1 = await call(G1, '/trial/start', { agree: true });
 ok(!(t1.j.error || '').includes(NEWP), 'M12 confirmed minor: no guardian gate on trial');
+ok(!((await call(G1, '/push/sub', { sub: { endpoint: 'https://fcm.googleapis.com/fcm/send/g1' + RUN, keys: { p256dh: 'x', auth: 'y' } } })).j.error || '').includes(NEWP), 'M12 confirmed minor: push subscribe not gated');
 // (e) 거부된 기존 회원도 탈퇴 가능
 const G5 = await user('G5'); await setCreated(G5.me, P0.startAt - 10 * 864e5);
 await env.DB.prepare("DELETE FROM docs WHERE col='consents' AND id=?").bind(G5.me).run();
