@@ -137,7 +137,7 @@ function checkAgree(a) {
     // 회신을 확인하기 전까지는 기록 작성 등 이용이 막혀요(gstatus: pending → confirmed / rejected). docs/policy-review.md 3장
     const name = str(a.gname, 30).trim(), email = str(a.gemail, 120).trim().toLowerCase();
     if (!name || !GUARDIAN_EMAIL.test(email) || !a.gok) return { err: '만 14세 미만은 보호자 이름과 이메일, 보호자 동의 안내에 대한 동의가 필요해요.' };
-    return { ok: { version: TERMS_VERSION, terms: true, privacy: true, overseas: true, age14: false, guardian: { name, email }, gstatus: 'pending', greqAt: Date.now(), at: Date.now() } };
+    return { ok: { version: TERMS_VERSION, terms: true, privacy: true, overseas: true, age14: false, guardian: { name, email }, gstatus: 'pending', greqAt: Date.now(), at: Date.now(), collectedAt: Date.now() } };
   }
   if (a.age !== '14+') return { err: '나이 확인에 체크해 주세요.' };
   return { ok: { version: TERMS_VERSION, terms: true, privacy: true, overseas: true, age14: true, guardian: null, at: Date.now() } };
@@ -771,6 +771,8 @@ async function giveConsent(env, ME, b) {
   if (prev && prev.age14 === false && next.age14 === false) {
     // 기존 가입(확인 기록 없음)·소급 확인 중이던 회원은 소급 절차로 이어가요 (가입 취소 대상 아님)
     if (prev.retro || !prev.gstatus) next = { ...next, retro: true };
+    // 신규 가입: 확인 기한은 처음 개인정보를 수집한 때부터 세요 (다시 동의해도 늘어나지 않게)
+    else next = { ...next, collectedAt: minorCollectedAt(prev) };
     // 재동의(약관 버전 변경 등) 때 같은 보호자로 이미 확인된 회원은 이용을 막지 않고, 새 버전 보호자 재확인 필요로 표시만 해요
     if (prev.gstatus === 'confirmed' && prev.guardian && prev.guardian.email && prev.guardian.email === next.guardian.email) {
       next = { ...next, gstatus: 'confirmed', gconfirm: prev.gconfirm, greconfirm: !prev.gconfirm || prev.gconfirm.version !== TERMS_VERSION };
@@ -830,10 +832,37 @@ async function purgeUser(env, userId) {
 }
 
 /* ---------------- 만 14세 미만 보호자 동의 확인 (관리자) ---------------- */
+// 대표 결정(2026-12-19): 신규 가입자의 보호자 동의 확인 기한 = 개인정보 수집일부터 5일.
+// 동의 거부·기한 내 미확인 → 신규 가입 신청 취소 + 아동·보호자 개인정보와 기록 파기(purgeUser).
+// 기존 회원(이 방식 도입 전 가입, retro)은 소급 확인 절차를 유지하고 일괄 자동 삭제하지 않아요.
+const minorCollectedAt = (c) => (c && (c.collectedAt || c.at)) || null;
+const isNewMinor = (c) => !!(c && c.age14 === false && c.gstatus && !c.retro);
+const minorDeadline = (c) => { const t = minorCollectedAt(c); return t ? t + MINOR_DEADLINE_DAYS * 864e5 : null; };
+// 가입 취소 기록: 누구인지 알 수 없는 최소 정보만 남겨요 (사유·수집 시각·취소 시각·처리자). 개인정보 없음
+async function cancelMinorSignup(env, id, c, reason, by) {
+  await purgeUser(env, id.slice(2));
+  await putDoc(env, 'minorcancel', 'mc' + rand(10), { reason, collectedAt: minorCollectedAt(c), cancelledAt: Date.now(), deadlineDays: MINOR_DEADLINE_DAYS, by }, {});
+}
+// 매일 예약 작업: 기한(수집 후 5일)이 지난 신규 가입 미확인·거부 건을 취소·파기해요. 기존 회원(retro)은 건드리지 않아요
+async function minorExpiry(env, now) {
+  now = now || Date.now();
+  const rows = (await env.DB.prepare("SELECT id, data FROM docs WHERE col='consents' AND json_extract(data,'$.age14') = 0").all()).results || [];
+  let n = 0;
+  for (const r of rows) {
+    const c = JSON.parse(r.data);
+    if (!isNewMinor(c) || c.gstatus === 'confirmed') continue;
+    const dl = minorDeadline(c);
+    if (c.gstatus === 'rejected' || (c.gstatus === 'pending' && dl && dl <= now)) {
+      await cancelMinorSignup(env, r.id, c, c.gstatus === 'rejected' ? 'rejected' : 'expired', 'system');
+      n++;
+    }
+  }
+  return n;
+}
 // 관리자: 만 14세 미만 보호자 동의 확인 (A안: 보호자 이메일 회신 확인, 수작업)
 // 증빙은 회원이 볼 수 없는 별도 기록 gproof/<회원ID> 에: 안내 메일 발송·회신 수신·확인 일시와 방법, 원본 메일 보관 위치, 관리자 내부 메모.
-// 회원 본인의 동의서(consents)에는 상태와 확인 일시·방법만 남겨요. 자동 삭제는 하지 않아요 (확인 기한·파기 시점은 법률 검토 대상)
-const MINOR_DEADLINE_DAYS = 5; // ⚖️ 법률 검토 전 임시 안내 기준 (자동 처리 없음)
+// 회원 본인의 동의서(consents)에는 상태와 확인 일시·방법만 남겨요. 신규 가입은 기한(5일)이 지나면 예약 작업이 취소·파기해요(기존 회원 제외)
+const MINOR_DEADLINE_DAYS = 5; // 대표 결정 2026-12-19: 개인정보 수집일부터 5일
 const DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/; // 한국 시간 "YYYY-MM-DDTHH:MM"
 const dtMs = (v) => (DT.test(String(v || '')) ? Date.parse(v + ':00+09:00') : NaN);
 async function adminMinors(env, admin, b) {
@@ -871,6 +900,8 @@ async function adminMinors(env, admin, b) {
       if (c.gstatus === 'confirmed') return fail('확인된 회원은 거부로 바꿀 수 없어요.');
       // 동의 거부·미확인: 회원 동의서의 보호자 정보 파기. 증빙에 남은 보호자 연락처도 지워요(일시·방법만 남김). 이용 제한은 계속
       Object.assign(ev, { memo });
+      // 신규 가입: 동의 거부·미확인 → 가입 신청 취소, 아동·보호자 개인정보와 기록 파기 (증빙도 함께 파기, 개인정보 없는 취소 기록만 남김)
+      if (isNewMinor(c)) { await cancelMinorSignup(env, id, c, 'rejected', admin.email); return adminMinorList(env, { cancelledId: id }); }
       next = { ...c, gstatus: 'rejected', guardian: null, grejectAt: now };
       delete next.greject;
       proof.events = (proof.events || []).map((e) => ({ ...e, to: e.to ? '(파기)' : undefined, replyFrom: e.replyFrom ? '(파기)' : undefined, guardianName: e.guardianName ? '(파기)' : undefined }));
@@ -878,7 +909,7 @@ async function adminMinors(env, admin, b) {
       // 신규 가입 신청만 관리자가 취소할 수 있어요. 기존 회원(소급 확인 대상)의 자료는 지우지 않아요 (본인 탈퇴만)
       if (c.retro || !c.gstatus) return fail('기존 회원은 관리자가 삭제하지 않아요. 이용 제한만 유지되고, 탈퇴는 본인이 할 수 있어요.');
       if (!(c.gstatus === 'pending' || c.gstatus === 'rejected')) return fail('동의 확인 전이거나 거부된 신규 가입만 취소할 수 있어요.');
-      await purgeUser(env, id.slice(2));
+      await cancelMinorSignup(env, id, c, 'admin', admin.email);
     } else return fail('지원하지 않는 작업이에요.');
     if (b.action !== 'delete') {
       proof.events = [...(proof.events || []), Object.fromEntries(Object.entries(ev).filter(([, v]) => v !== undefined))].slice(-50);
@@ -890,6 +921,9 @@ async function adminMinors(env, admin, b) {
       }
     }
   }
+  return adminMinorList(env, {});
+}
+async function adminMinorList(env, extra) {
   const rows = (await env.DB.prepare("SELECT d.id, d.data, u.email, u.created FROM docs d LEFT JOIN users u ON ('u_' || u.id) = d.id WHERE d.col='consents' AND json_extract(d.data,'$.age14') = 0").all()).results || [];
   const names = {}, proofs = {};
   for (const r of (await env.DB.prepare("SELECT id, json_extract(data,'$.name') AS name FROM docs WHERE col='profiles' AND id IN (SELECT id FROM docs WHERE col='consents' AND json_extract(data,'$.age14') = 0)").all()).results || []) names[r.id] = r.name;
@@ -899,9 +933,12 @@ async function adminMinors(env, admin, b) {
     const last = (w) => [...ev].reverse().find((e) => e.what === w) || null;
     return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', retro: !!(c.retro || !c.gstatus),
       guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, grejectAt: c.grejectAt || null,
-      mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev };
+      mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev,
+      collectedAt: minorCollectedAt(c), deadline: isNewMinor(c) && c.gstatus === 'pending' ? minorDeadline(c) : null };
   }).sort((a, b) => (b.greqAt || b.consentAt || 0) - (a.greqAt || a.consentAt || 0));
-  return J({ minors: list, deadlineDays: MINOR_DEADLINE_DAYS, deadlineReview: true });
+  const cancels = (await env.DB.prepare("SELECT data FROM docs WHERE col='minorcancel'").all()).results || [];
+  const cnt = { expired: 0, rejected: 0, admin: 0 }; cancels.forEach((r) => { const k = JSON.parse(r.data).reason; if (k in cnt) cnt[k]++; });
+  return J({ minors: list, deadlineDays: MINOR_DEADLINE_DAYS, deadlineReview: false, cancelled: cnt, ...extra });
 }
 
 /* ---------------- admin ---------------- */
@@ -1162,6 +1199,7 @@ async function runReminders(env, when) {
 export async function scheduledReminders(env) {
   if (!env.DB) return;
   const r = await runReminders(env);
+  try { r.minorCancelled = await minorExpiry(env); } catch (e) { console.error('minor expiry', e); }
   try { r.subs = await billing().expiryReminders(env, pushTo); } catch (e) { console.error('sub reminders', e); }
   return r;
 }

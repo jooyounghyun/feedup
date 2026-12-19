@@ -484,13 +484,10 @@ let acId, acCode;
   ok((await call(admin, '/admin/minors', { action: 'delete', id: k1.me })).s === 400, 'minor: confirmed member cannot be cancelled here');
   const rj = await call(admin, '/admin/minors', { action: 'reject', id: k2.me, memo: '5일 미회신' });
   const r2 = rj.j.minors.find(m => m.id === k2.me);
-  ok(rj.s === 200 && r2.status === 'rejected' && r2.guardian === null, 'minor: reject wipes guardian info');
-  ok((await call(k2, '/code', { sport: 'golf' })).s === 403, 'minor: rejected still blocked');
-  ok((await call(admin, '/admin/minors', { action: 'confirm', id: k2.me, method: 'email', replyAt: nowKst, replyFrom: U14.gemail, ref: 'x' })).s === 400, 'minor: cannot confirm after reject (no guardian)');
-  ok((await call(k2, '/consent/guardian', { gname: '보호자', gemail: U14.gemail })).s === 403, 'minor: rejected new signup cannot self-restart (support only)');
-  const dl = await call(admin, '/admin/minors', { action: 'delete', id: k2.me });
-  ok(dl.s === 200 && !dl.j.minors.find(m => m.id === k2.me), 'minor: admin cancels signup');
+  // 2026-12-19 대표 결정: 신규 가입의 동의 거부 → 가입 신청 즉시 취소·개인정보 파기
+  ok(rj.s === 200 && !r2 && rj.j.cancelled && rj.j.cancelled.rejected >= 1, 'minor: new signup reject → signup cancelled and data destroyed');
   ok((await call(k2, '/state')).s === 401, 'minor: cancelled account session gone');
+  ok((await call(admin, '/admin/minors', { action: 'confirm', id: k2.me, method: 'email', replyAt: nowKst, replyFrom: U14.gemail, ref: 'x' })).s === 404, 'minor: cannot confirm after cancellation');
   const lg = await call({ ip: '10.7.9.9' }, '/auth/login', { email: k2.email, password: PW });
   ok(lg.s !== 200, 'minor: cancelled account cannot log in');
   ok((await call(k3, '/account/delete', { password: PW })).s === 200, 'minor: pending can delete own account');

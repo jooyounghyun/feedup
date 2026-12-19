@@ -876,7 +876,7 @@ function agBlock(){
   return '<div class="agwrap"><button class="agck agall'+(all?' on':'')+'" data-act="agall" aria-pressed="'+!!all+'"><span class="agbox">'+I.check+'</span>필수 약관 전체 동의</button>'+
     row('terms','[필수] 서비스 이용약관','terms')+row('privacy','[필수] 개인정보 수집·이용','privacy')+row('overseas','[필수] 개인정보 국외 이전(서버 운영)','overseas')+
     '<div class="agage"><button class="'+(a.age==='14+'?'on':'')+'" data-act="agage" data-v="14+">만 14세 이상이에요</button><button class="'+(a.age==='u14'?'on':'')+'" data-act="agage" data-v="u14">만 14세 미만이에요</button></div>'+
-    (a.age==='u14'?'<div class="agg"><p>만 14세 미만은 보호자의 동의가 필요해요. Feedup이 보호자 이메일로 동의 안내를 보내고, 보호자가 회신해 동의가 확인되면 이용할 수 있어요.</p><input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="margin-top:8px">'+row('gok','[필수] 보호자 동의 확인을 위해 보호자 이름·이메일을 Feedup에 알려요','')+'</div>':'')+'</div>';
+    (a.age==='u14'?'<div class="agg"><p>만 14세 미만은 보호자의 동의가 필요해요. Feedup이 보호자 이메일로 동의 안내를 보내고, 보호자가 회신해 동의가 확인되면 이용할 수 있어요. 가입 신청일부터 5일 안에 확인되지 않거나 보호자가 동의하지 않으면 가입 신청이 취소되고 입력한 정보는 파기돼요.</p><input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="margin-top:8px">'+row('gok','[필수] 보호자 동의 확인을 위해 보호자 이름·이메일을 Feedup에 알려요','')+'</div>':'')+'</div>';
 }
 // 만 14세 미만: 보호자 동의 확인 전에는 대기 화면 (서버도 쓰기를 막아요)
 // 신규 가입 확인 대기·거부: 대기 화면. 기존 회원(확인 기록 없음·소급 확인 중): 기존 기록은 보이고 새 기록 작성만 제한 (서버도 막아요)
@@ -891,10 +891,11 @@ function minorBar(){if(!minorLimited())return '';const c=Store.data.consents[ME]
       '<button class="btn sm" data-act="gsubmit" style="margin-top:10px">보호자 동의 요청하기</button>')+
     '<p class="muted" style="font-size:12.5px;margin:10px 0 0">문의: feedup@feedup.kr</p></div>';}
 function maskMail(e){e=String(e||'');const i=e.indexOf('@');return i>1?e[0]+'*'.repeat(Math.min(6,i-1))+e.slice(i):e;}
+function minorDL(c){const t=c&&(c.collectedAt||c.at);if(!t)return '';const d=new Date(t+5*864e5+9*3600e3);return d.getUTCFullYear()+'.'+String(d.getUTCMonth()+1).padStart(2,'0')+'.'+String(d.getUTCDate()).padStart(2,'0')+' '+String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0');}
 function vMinorWait(){const c=Store.data.consents[ME]||{},rej=c.gstatus==='rejected';
   return '<div class="onb"><div class="in"><h1 class="logo">FeedUp.</h1>'+
     (rej?'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의가 확인되지 않았어요</p><p class="hint">보호자 동의가 확인되지 않아 이용할 수 없어요. 입력한 보호자 정보는 삭제했어요. 다시 가입하려면 고객센터로 문의해 주세요.</p>'
-      :'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의를 기다리고 있어요</p><p class="hint">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 바로 이용할 수 있어요.</p><p class="hint">보호자 이메일: <b>'+esc(maskMail(c.guardian&&c.guardian.email))+'</b></p><p class="hint">동의가 확인되지 않으면 가입이 취소되고, 입력한 보호자 정보는 삭제돼요.</p>')+
+      :'<p style="font-weight:800;font-size:18px;margin:0 0 8px">보호자 동의를 기다리고 있어요</p><p class="hint">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 바로 이용할 수 있어요.</p><p class="hint">보호자 이메일: <b>'+esc(maskMail(c.guardian&&c.guardian.email))+'</b></p><p class="hint">보호자 동의 확인 기한은 가입 신청일부터 5일'+(minorDL(c)?'('+minorDL(c)+'까지)':'')+'이에요. 기한 안에 확인되지 않거나 보호자가 동의하지 않으면 가입 신청이 취소되고, 입력한 회원·보호자 정보와 기록은 파기돼요.</p>')+
     '<p class="hint">문의: feedup@feedup.kr</p><button class="go ready" data-act="minorcheck">확인됐는지 다시 보기</button><div class="foot"><button data-act="logout"><b>로그아웃</b></button></div></div></div>';}
 function vConsent(){
   return '<div class="onb"><div class="in"><div style="display:flex;justify-content:flex-end;margin:-6px 0 10px">'+LSW()+'</div>'+spChip()+'<h1 class="logo">FeedUp.</h1>'+
