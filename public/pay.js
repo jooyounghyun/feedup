@@ -34,7 +34,7 @@
     // KG이니시스 결제창에 넘길 휴대전화번호 (서버에 저장하지 않아요)
     const phone = window.prompt('결제에 필요한 휴대전화번호를 입력해 주세요. (예: 01012345678)\n결제대행사(KG이니시스)에만 전달되고 FeedUp에는 저장되지 않아요.', '');
     if (phone === null) return null;
-    const o = await api('/pay/prepare', { plan, phone });
+    const o = await api('/pay/prepare', { plan, phone, agree: true }); // 직전 확인 창(결제 전 안내)에서 '결제'를 눌렀을 때만 여기까지 와요
     await loadSdk();
     const back = location.origin + location.pathname + '?paydone=1';
     const res = await window.PortOne.requestPayment({

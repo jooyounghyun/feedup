@@ -142,6 +142,8 @@ function render(){
   $('#sort').addEventListener('change',e=>{st.sort=e.target.value;$('#tbl').innerHTML=table();});
   $('#csv').addEventListener('click',csv);
   loadBilling();
+  loadGrowth();
+  loadTrial();
   loadPtFb();
   loadBiz();
   loadMinors();
@@ -273,6 +275,56 @@ document.addEventListener('change',async e=>{
   try{await bapi('/admin/verify',{id:el.dataset.id,verified:el.checked});await loadBilling();}catch(err){alert(err.message);el.checked=!el.checked;}
 });
 // 사업자·고객센터 정보: 전화·이메일·통신판매업 신고번호를 바꾸면 첫 화면·서비스 소개·약관에 함께 반영돼요 (src/biz.js)
+/* ---------- 성장 지표 (신규 가입·체험·유료 전환·활동·매출) ---------- */
+let G=null,gMonth='';
+async function loadGrowth(){
+  let box=document.getElementById('growth');
+  if(!box){box=document.createElement('div');box.id='growth';const bl=document.getElementById('billing');$('#main').insertBefore(box,bl||$('#main').querySelector('h2'));}
+  box.innerHTML='<h2>성장 지표</h2><div class="card empty">불러오는 중…</div>';
+  try{G=await bapi('/admin/billing/growth'+(gMonth?'?month='+gMonth:''));}catch(e){box.innerHTML='<h2>성장 지표</h2><div class="card empty">불러오지 못했어요: '+esc(e.message)+'</div>';return;}
+  const M=G.month_,Y=G.year_,T=G.total,inp='height:34px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font:inherit';
+  const row=(l,k,fmt)=>'<tr><td>'+l+'</td><td class="n">'+(fmt||String)(M[k])+'</td><td class="n">'+(fmt||String)(Y[k])+'</td><td class="n">'+(fmt||String)(T[k])+'</td></tr>';
+  let h='<h2>성장 지표 <small>'+esc(G.month)+' · '+esc(G.year)+'년 · 전체</small></h2>';
+  h+='<div class="grid kpis">'+kpi('체험 → 유료 전환율',G.conversionRate==null?'–':G.conversionRate+'%','전환 '+G.converted+' / 종료·전환 '+G.finished,true)+kpi('체험 중',G.trialNow,'')+kpi('활동 코치',G.activeCoaches,'최근 30일 기록')+kpi('활동 선수',G.activePlayers,'최근 30일 기록')+kpi('이번 달 매출',won(M.revenue),'')+kpi(G.year+'년 매출',won(Y.revenue),'')+'</div>';
+  h+='<div class="card" style="margin-top:10px"><label style="font-size:13px">기준 월 <input id="g_month" type="month" value="'+esc(G.month)+'" style="'+inp+'"></label>'+
+    '<div class="tw" style="margin-top:8px"><table><thead><tr><th></th><th class="n">'+esc(G.month)+'</th><th class="n">'+esc(G.year)+'년</th><th class="n">전체</th></tr></thead><tbody>'+
+    row('신규 가입','signups')+row('체험 시작','trialStarts')+row('체험 종료','trialEnds')+row('유료 전환','conversions')+row('매출(부가세 포함)','revenue',won)+'</tbody></table></div>'+
+    '<p style="margin:10px 0 4px"><b>체험 중 활동</b> 선수 등록 <b class="num">'+G.duringTrial.players+'</b>명 · 레슨 기록 <b class="num">'+G.duringTrial.lessons+'</b>건 · 코치 피드백 <b class="num">'+G.duringTrial.feedback+'</b>건</p>'+
+    '<p class="muted" style="font-size:12px;margin:0">'+G.notes.map(esc).join(' · ')+'</p></div>';
+  box.innerHTML=h;
+  $('#g_month').onchange=e=>{gMonth=e.target.value;loadGrowth();};
+}
+/* ---------- 무료 체험 설정 · 회원별 체험 (설정 변경은 이후 시작하는 체험부터, 이미 준 기간은 줄이지 않음) ---------- */
+let TR=null;
+const TST={active:'체험 중',ended:'종료',scheduled:'시작 전'};
+async function loadTrial(){
+  let box=document.getElementById('trialbox');
+  if(!box){box=document.createElement('div');box.id='trialbox';const bl=document.getElementById('billing');if(bl&&bl.nextSibling)$('#main').insertBefore(box,bl.nextSibling);else $('#main').appendChild(box);}
+  box.innerHTML='<h2>무료 체험</h2><div class="card empty">불러오는 중…</div>';
+  try{TR=await bapi('/admin/billing/trial');}catch(e){box.innerHTML='<h2>무료 체험</h2><div class="card empty">불러오지 못했어요: '+esc(e.message)+'</div>';return;}
+  const c=TR.cfg,inp='height:34px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font:inherit;width:80px';
+  let h='<h2>무료 체험 <small>'+(c.enabled?'켜짐':'꺼짐')+(c.launchedAt?' · 처음 켠 날 '+ymd(c.launchedAt):'')+'</small></h2><div class="card" style="font-size:13.5px;line-height:1.9">'+
+    '<label><input type="checkbox" id="tc_on"'+(c.enabled?' checked':'')+'> 무료 체험 받기</label><br>'+
+    '<label>체험 기간 <input id="tc_days" type="number" min="1" max="'+TR.maxDays+'" value="'+c.days+'" style="'+inp+'">일</label> · '+
+    '<label>선수 <input id="tc_players" type="number" min="1" max="200" value="'+c.players+'" style="'+inp+'">명</label> · '+
+    '<label>아카데미 프로(대표 포함) <input id="tc_pros" type="number" min="1" max="4" value="'+c.pros+'" style="'+inp+'">명</label><br>'+
+    '대상 <label><input type="checkbox" id="tc_tc"'+(c.targets.coach?' checked':'')+'> 개인 코치</label> <label><input type="checkbox" id="tc_ta"'+(c.targets.academy?' checked':'')+'> 아카데미</label> · '+
+    '기능 <label><input type="checkbox" id="tc_fp"'+(c.features.players?' checked':'')+'> 선수 추가</label> <label><input type="checkbox" id="tc_fw"'+(c.features.coachWrite?' checked':'')+'> 코치 기록 작성(피드백·숙제·일정·코치 레슨)</label><br>'+
+    '<label><input type="checkbox" id="tc_ex"'+(c.existing?' checked':'')+'> 체험을 처음 켠 날 이전에 가입한 기존 회원도 대상</label><br>'+
+    '<button class="hbtn dark" id="tc_save" type="button">설정 저장</button> <span class="muted" style="font-size:12px">바뀐 설정은 이후에 체험을 시작하는 회원부터 적용돼요. 이미 시작한 체험은 그대로예요(기간 단축 없음). 체험 인원·기능 제한과 종료 후 제한은 유료 운영이 켜져 있을 때만 적용돼요.</span></div>';
+  h+='<div class="tw" style="margin-top:10px">'+(TR.trials.length?'<table style="min-width:760px"><thead><tr><th>대상</th><th>시작한 회원</th><th>상태</th><th>시작일</th><th>종료일</th><th class="n">남은 일</th><th>조건</th><th>유료</th><th></th></tr></thead><tbody>'+TR.trials.map(t=>
+    '<tr><td><span class="r '+(t.kind==='academy'?'coach':'parent')+'">'+(t.kind==='academy'?'아카데미':'개인 코치')+'</span> '+esc(t.name)+'</td><td>'+esc(t.email)+'</td><td>'+(TST[t.state]||'')+(t.extended?' · 연장 '+t.extended+'회':'')+'</td><td>'+dot(t.start)+'</td><td>'+dot(t.end)+'</td><td class="n">'+(t.state==='active'?t.daysLeft:'–')+'</td><td>'+t.days+'일 · 선수 '+t.players+(t.kind==='academy'?' · 프로 '+t.pros:'')+'</td><td>'+(t.paid?'유료 이용':'–')+'</td>'+
+    '<td style="white-space:nowrap"><input class="tx_days" data-s="'+esc(t.subject)+'" type="number" min="1" max="'+TR.maxExtend+'" placeholder="일" style="'+inp+';width:64px"> <button class="hbtn" data-tx="'+esc(t.subject)+'">연장</button></td></tr>').join('')+'</tbody></table>':'<div class="empty">아직 체험을 시작한 회원이 없어요.</div>')+'</div>';
+  box.innerHTML=h;
+  $('#tc_save').onclick=async()=>{const n=id=>+$(id).value,ck=id=>$(id).checked;
+    const body={action:'config',enabled:ck('#tc_on'),days:n('#tc_days'),players:n('#tc_players'),pros:n('#tc_pros'),targets:{coach:ck('#tc_tc'),academy:ck('#tc_ta')},features:{players:ck('#tc_fp'),coachWrite:ck('#tc_fw')},existing:ck('#tc_ex')};
+    if(!confirm('무료 체험 설정을 저장할까요?\n'+(body.enabled?'켜짐':'꺼짐')+' · '+body.days+'일 · 선수 '+body.players+'명 · 프로 '+body.pros+'명\n이미 시작한 체험에는 적용되지 않아요.'))return;
+    try{await bapi('/admin/billing/trial',body);await loadTrial();}catch(err){alert(err.message);}};
+  box.querySelectorAll('[data-tx]').forEach(b=>b.onclick=async()=>{const s=b.dataset.tx,inpx=box.querySelector('.tx_days[data-s="'+s+'"]'),d=+(inpx&&inpx.value);
+    if(!(d>=1))return alert('연장할 일수를 적어 주세요.');
+    const t=TR.trials.find(x=>x.subject===s);if(!confirm((t?t.name:'')+' 체험을 '+d+'일 연장할까요? (현재 종료일 '+dot(t&&t.end)+')'))return;
+    try{await bapi('/admin/billing/trial',{action:'extend',subject:s,days:d});await loadTrial();}catch(err){alert(err.message);}});
+}
 async function loadBiz(){
   const box=document.createElement('div');box.id='bizbox';$('#main').appendChild(box);
   let j;try{j=await bapi('/admin/biz');}catch(e){box.innerHTML='<h2>사업자·고객센터 정보</h2><div class="card empty">불러오지 못했어요: '+esc(e.message)+'</div>';return;}

@@ -52,7 +52,22 @@ ok(/data-biz="privacyOfficer">현주영</.test(terms) && /연락처: <a href="te
 ok(index.includes("function bizv(k)") && !index.includes('대표자 [ ]'), '앱 내 정보 화면도 같은 값 사용 (빈칸 없음)');
 ok(/부가가치세(\(10%\))? 포함/.test(about) && /부가세 포함/.test(staticIndex) && /부가가치세 10% 포함/.test(terms) && /가격\(부가세 포함\)/.test(about), '가격 부가세 포함 표시');
 ok(/부가세를 별도로 청구하지 않습니다/.test(about) && /부가가치세를 별도로 청구하지 않음/.test(terms), '부가세 별도 청구 없음 (대표 승인 2026-12-18)');
-ok(/무료 체험을 제공하지 않습니다/.test(terms) && !/\[14일/.test(terms), '무료 체험 없음');
+const paid0 = (t) => t.slice(t.indexOf('id="paid"'), t.indexOf('id="privacy"'));
+// 2026-12-19 대표 지시: 무료 체험 도입 (30일·선수 20명·아카데미 프로 4명·카드 없음·자동 결제/전환 없음·최초 1회·시작일 기준·기록 유지)
+ok(!/무료 체험(은|을) 제공하지 않습니다/.test(terms + about) && !/\[14일/.test(terms), '무료 체험 없음 문구 삭제');
+{
+  const t4 = paid0(terms).slice(paid0(terms).indexOf('제4조 (무료 체험)'), paid0(terms).indexOf('<strong>제5조'));
+  const tr = about.slice(about.indexOf('id="trial"'), about.indexOf('id="pay"'));
+  for (const [nm, x] of [['약관 제4조', t4], ['서비스 소개', tr]]) {
+    ok(/체험 시작일부터 30일/.test(x) && /선수 20명/.test(x) && /프로 4명/.test(x), nm + ': 기본 조건 30일·20명·프로 4명');
+    ok(/카드 등록/.test(x) && /자동(으로)? ?(결제|유료)/.test(x), nm + ': 카드 등록 없음·자동 결제/전환 없음');
+    ok(/가입일이 아니라 체험을 시작한 날부터/.test(x) && /최초 1회/.test(x), nm + ': 시작일 기준·최초 1회');
+    ok(/기록은 그대로/.test(x) && /열람/.test(x), nm + ': 종료 후 기록 유지·열람');
+  }
+  ok(/제17조 및 같은 법 시행령 제21조의2/.test(t4) && /청약철회와 환불\(제5조·제6조\)을 제한하지 않습니다/.test(t4), '약관 제4조: 전자상거래법 제17조·시행령 제21조의2, 청약철회 제한 없음');
+  ok(/이미 시작한 체험의 기간을 줄이지 않습니다/.test(t4) && /남은 체험 기간은 종료/.test(t4) && /안내 확인 기록/.test(t4), '약관 제4조: 조건 변경 시 기존 체험 단축 없음·결제 시 체험 종료·기록 보관');
+  ok(/function trialBox/.test(index) && /function trialSignupNote/.test(index) && /data-act="trialstart"/.test(index) && /남은 체험 기간은 끝나요/.test(index), '앱: 체험 안내·가입 화면·결제 전 안내');
+}
 // 2026-12-18 대표 승인 환불 기준: 약관·서비스 소개·결제 전 안내에 같은 기준
 const paid = terms.slice(terms.indexOf('id="paid"'), terms.indexOf('id="privacy"'));
 ok(/관련 법령에 따른 청약철회에 해당하는 경우[^<]*관련 법령에서 정한 바에 따라 환불/.test(paid), '약관: 법정 청약철회는 법령에 따라');
@@ -64,7 +79,7 @@ ok(/부가가치세를 포함한 최종 결제 금액을 기준/.test(paid) && /
 ok(/261,370원/.test(paid) && /30,484원/.test(paid), '약관: 계산 예시 (환불 계산 함수와 같은 값, refund.test.mjs)');
 ok(!/법률 검토 후 게시/.test(terms + about), '"세부 환불 기준은 법률 검토 후 게시" 문구 제거');
 ok(/7일 이내에 이용하지 않았다면 전액 환불/.test(about) && about.includes('결제금액 − 사용금액 − 잔여 이용금액의 10%') && /월간 가격으로 소급 계산하지 않음/.test(about) && /회사 귀책 사유로 해지하면 잔여 이용금액의 10%를 공제하지 않고/.test(about), '서비스 소개: 같은 환불 기준');
-ok(/const REFUND_NOTE='환불: 결제 후 7일 이내 미사용 시 전액, 7일 이후 중도 해지 시 결제금액에서 사용금액\(일할\)과 남은 금액의 10%를 빼고/.test(index) && /\+REFUND_NOTE\+' <a href="\/terms#paid"/.test(index) && /실제 출금 없음\)':''\)\+' '\+REFUND_NOTE/.test(index), '결제 전 안내(요금 화면·결제 확인 창)에 환불 기준');
+ok(/const REFUND_NOTE='환불: 결제 후 7일 이내 미사용 시 전액, 7일 이후 중도 해지 시 결제금액에서 사용금액\(일할\)과 남은 금액의 10%를 빼고/.test(index) && /\+REFUND_NOTE\+' <a href="\/terms#paid"/.test(index) && /실제 출금 없음\)':''\)\+[^\n]*남은 체험 기간은 끝나요[^\n]*\+' '\+REFUND_NOTE/.test(index), '결제 전 안내(요금 화면·결제 확인 창)에 환불 기준');
 
 // 약관 동의 버전은 서버·골프 앱·PT 앱 세 곳이 같아야 함 (다르면 동의해도 동의 창이 계속 뜨는 장애)
 {

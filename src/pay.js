@@ -11,7 +11,7 @@
 //   payments/pay<paymentId>   결제 완료 기록 (관리자 화면 "입금 기록"에 함께 표시, 테스트 결제는 매출 합계에서 제외)
 //
 // 금액은 항상 서버의 PLANS 기준. 결제창이 돌려준 값은 믿지 않고 포트원 서버에서 결제 건을 직접 조회해 확인해요.
-import { PLANS, subView, kstDay, extend, splitVat, payPeriod } from './billing.js';
+import { PLANS, subView, kstDay, extend, splitVat, payPeriod, PAY_NOTICE_VERSION } from './billing.js';
 
 export function payConfig(env) {
   const storeId = env.PORTONE_STORE_ID || '', channelKey = env.PORTONE_CHANNEL_KEY || '';
@@ -38,11 +38,15 @@ export function makePay(h) {
     // KG이니시스 결제창은 구매자 이름·이메일·휴대전화번호가 필요해요. 휴대전화번호는 결제창에만 넘기고 저장하지 않아요
     const phone = String(b.phone || '').replace(/[^0-9]/g, '');
     if (!/^01[016789][0-9]{7,8}$/.test(phone)) return fail('결제에 필요한 휴대전화번호를 확인해 주세요.');
+    // 결제 전 안내(금액·기간·부가세·환불 규정·체험 중 결제 시 체험 종료) 확인을 받아요. 확인 기록은 주문에 남겨요
+    if (b.agree !== true) return fail('결제 전 안내를 확인하고 동의해 주세요.');
     const fullName = str(prof.name, 40);
     if (!fullName || !user.email) return fail('내 정보에서 이름과 이메일을 확인해 주세요.');
     const paymentId = 'fu' + Date.now().toString(36) + rand(6);
     const vat = splitVat(plan.price);
-    await putDoc(env, 'orders', paymentId, { subject: who.subject, plan: plan.id, amount: plan.price, ...vat, by: ME, status: 'ready', test: !cfg.live, at: Date.now() }, { owner: ME });
+    const cur = await B.subFor(env, who.subject);
+    const notice = { version: PAY_NOTICE_VERSION, at: Date.now(), agreed: true, trial: cur.state === 'trial' ? { end: cur.trial.end, daysLeft: cur.trial.daysLeft } : null };
+    await putDoc(env, 'orders', paymentId, { subject: who.subject, plan: plan.id, amount: plan.price, ...vat, by: ME, status: 'ready', test: !cfg.live, at: Date.now(), notice }, { owner: ME });
     return J({
       storeId: cfg.storeId, channelKey: cfg.channelKey, paymentId, orderName: 'Feedup ' + plan.name,
       totalAmount: plan.price, vatAmount: vat.vatAmount, currency: 'KRW', payMethod: 'CARD', test: !cfg.live,

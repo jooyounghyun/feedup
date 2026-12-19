@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<script src="/i18n.js?v=4"></script>
+<script src="/i18n.js?v=5"></script>
 <script src="/pay.js?v=2"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FeedUp Golf</title>
@@ -646,6 +646,7 @@ const Store={
     COLS.forEach(c=>{this.data[c]=d[c]||{};});
     this.billing=d.billing||null;
     this.ready=true;requestRender();
+    trialNotice(this.billing);
   },
   chain(key,fn){
     this.inflight++;
@@ -862,6 +863,12 @@ function tabbar(){
 function agOk(){const a=S.ag;if(!a.terms||!a.privacy||!a.overseas)return false;if(a.age==='14+')return true;if(a.age==='u14')return !!((a.gname||'').trim()&&/^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test((a.gemail||'').trim())&&a.gok);return false;}
 function pwMatchText(){const D=S.drafts;if(!D.pw2)return '';return D.pw===D.pw2?'비밀번호가 일치해요':'비밀번호가 서로 달라요';}
 function pwMatchStyle(){const D=S.drafts;return !D.pw2?'display:none':D.pw===D.pw2?'color:#12803F':'color:#E0322A';}
+// 가입 화면: 무료 체험이 켜져 있을 때만 조건을 보여요 (로그인 전 공개 정보 /trial/info)
+function trialSignupNote(){
+  if(S.trialInfo===undefined){S.trialInfo=null;fetch('/api/trial/info').then(r=>r.ok?r.json():null).then(j=>{S.trialInfo=j||false;requestRender();}).catch(()=>{S.trialInfo=false;});return '';}
+  const t=S.trialInfo;if(!t||!t.enabled||S.drafts.sport==='pt')return '';
+  return '<p class="hint" style="margin-top:14px">코치·아카데미는 가입 후 <b>'+t.days+'일 무료 체험</b>을 시작할 수 있어요 (내 정보 → 요금제). 체험 시작일부터 '+t.days+'일 · 선수 '+t.players+'명 · 카드 등록 없음 · 자동 결제·자동 유료 전환 없음 · 처음 한 번만. 선수와 보호자는 무료예요.</p>';
+}
 function authReady(){const su=S.authMode==='signup',D=S.drafts;return !!((D.email||'').trim()&&(D.pw||'').length>=(su?8:1)&&(!su||(D.pw===D.pw2&&D.sport&&(D.sport==='pt'||D.space)&&(D.name||'').trim()&&agOk())));}
 function agBlock(){
   const a=S.ag,all=a.terms&&a.privacy&&a.overseas;
@@ -913,6 +920,7 @@ function vAuth(){
     '<div style="height:22px"></div><label for="apw">비밀번호</label><input id="apw" type="password" data-field="pw" value="'+esc(D.pw||'')+'" placeholder="'+(su?'8자 이상':'비밀번호')+'" autocomplete="'+(su?'new-password':'current-password')+'">'+
     (su?'<div style="height:22px"></div><label for="apw2">비밀번호 확인</label><input id="apw2" type="password" data-field="pw2" value="'+esc(D.pw2||'')+'" placeholder="비밀번호를 한 번 더 입력해 주세요" autocomplete="new-password"><p class="hint" id="pwmatch" style="margin-top:8px;font-weight:700;'+pwMatchStyle()+'">'+pwMatchText()+'</p>':'')+
     (su?agBlock():'')+
+    (su?trialSignupNote():'')+
     (S.authErr?'<p class="hint" style="color:#E0322A;font-weight:700">'+esc(S.authErr)+'</p>':'')+
     '<button class="go'+(ready?' ready':'')+'" data-act="auth"'+(S.authBusy?' disabled':'')+'>'+(S.authBusy?'잠시만요…':(su?'가입하고 시작하기':'시작하기'))+'</button>'+
     '<div class="foot">'+(su?'이미 계정이 있나요? <button data-act="authmode" data-v="login"><b>로그인</b></button>':'처음이신가요? <button data-act="authmode" data-v="signup"><b>회원가입</b></button>')+'</div><div class="foot" style="margin-top:14px;font-size:12.5px"><button data-act="terms" data-v="terms">이용약관</button> · <button data-act="terms" data-v="privacy">개인정보 처리방침</button> · <a href="/about" style="color:inherit">서비스 소개·요금</a></div></div>'+pubFoot()+'</div>';
@@ -1407,16 +1415,32 @@ function codeCard(){
 }
 /* ---------- 요금제 · 아카데미 (결제는 관리자 확인 후 수동, 앱 안 결제 없음) ---------- */
 const won=n=>Number(n||0).toLocaleString('ko-KR')+'원';
-const SUB_ST={none:'이용 중인 요금제 없음',requested:'신청함 · 관리자 확인 중',scheduled:'시작 예정',active:'이용 중',expiring:'곧 만료',expired:'기간 만료',suspended:'이용 중지'};
+const SUB_ST={trial:'무료 체험 중',none:'이용 중인 요금제 없음',requested:'신청함 · 관리자 확인 중',scheduled:'시작 예정',active:'이용 중',expiring:'곧 만료',expired:'기간 만료',suspended:'이용 중지'};
 function subLine(b){
   const v=b.sub||{state:'none'};
   let t='<div class="prow"><span><b>'+esc(SUB_ST[v.state]||'')+'</b>'+(v.planName?' <span class="muted">'+esc(v.planName)+'</span>':'')+'</span>'+(v.ok?'<span class="num" style="font-weight:700">'+b.used+' / '+v.limit+'명</span>':'<span class="num muted">선수 '+b.used+'명</span>')+'</div>';
-  if(v.start&&v.end&&v.state!=='none'&&v.state!=='requested')t+='<p class="muted" style="font-size:13px;margin:6px 0 0">기간 '+esc(v.start.replace(/-/g,'.'))+' – '+esc(v.end.replace(/-/g,'.'))+(v.daysLeft!=null&&v.daysLeft>=0?' · '+v.daysLeft+'일 남음':'')+'</p>';
+  if(v.state==='trial'&&v.trial)t+='<p class="muted" style="font-size:13px;margin:6px 0 0">체험 기간 '+esc(v.trial.start.replace(/-/g,'.'))+' – '+esc(v.trial.end.replace(/-/g,'.'))+' · '+v.trial.daysLeft+'일 남음</p>';
+  else if(v.start&&v.end&&v.state!=='none'&&v.state!=='requested')t+='<p class="muted" style="font-size:13px;margin:6px 0 0">기간 '+esc(v.start.replace(/-/g,'.'))+' – '+esc(v.end.replace(/-/g,'.'))+(v.daysLeft!=null&&v.daysLeft>=0?' · '+v.daysLeft+'일 남음':'')+'</p>';
   return t;
 }
+// 무료 체험 안내 (서버 src/billing.js 의 체험 조건과 같은 내용). 카드 등록·자동 결제·자동 유료 전환 없음
+function trialTerms(t){return '체험 시작일부터 '+t.days+'일 · 선수 '+t.players+'명'+(t.kind==='academy'?' · 프로 대표 포함 '+t.pros+'명':'')+' · 카드 등록 없음 · 자동 결제와 자동 유료 전환 없음 · 처음 한 번만 · 체험이 끝나도 기록은 그대로 남고 열람할 수 있어요. 계속 쓰려면 요금제를 선택해 주세요.';}
+function trialBox(b){
+  const t=b.trial;if(!t)return '';
+  const m=t.mine,v=b.sub||{};
+  if(m&&v.state==='trial')return '<div class="fb" style="border-left-color:var(--green);margin-top:10px"><div class="who2" style="color:var(--green)">무료 체험 '+m.daysLeft+'일 남음</div><p style="font-size:13.5px">'+esc(m.start.replace(/-/g,'.'))+' – '+esc(m.end.replace(/-/g,'.'))+' · 선수 '+m.players+'명까지. 체험이 끝나도 자동 결제는 없어요. 계속 쓰려면 아래에서 요금제를 골라 주세요. 결제한 뒤에도 선수와 레슨 기록은 그대로예요.</p></div>';
+  if(m&&m.state==='ended'&&!v.ok)return '<div class="fb" style="margin-top:10px"><div class="who2">무료 체험이 끝났어요</div><p style="font-size:13.5px">'+esc(m.start.replace(/-/g,'.'))+' – '+esc(m.end.replace(/-/g,'.'))+'. 기록은 그대로 남아 있고 볼 수 있어요. 새 기록을 계속 쓰려면 요금제를 선택해 주세요.</p></div>';
+  if(m)return '';
+  if(t.canStart)return '<div class="fb" style="border-left-color:var(--green);margin-top:10px"><div class="who2" style="color:var(--green)">'+t.days+'일 무료 체험</div><p style="font-size:13.5px">'+esc(trialTerms(t))+'</p><label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-top:8px"><input type="checkbox" id="trialAgree" style="margin-top:3px"><span>위 체험 조건과 <a href="/terms#paid" target="_blank" rel="noopener">이용약관(유료서비스 제4조)</a>을 확인했어요.</span></label><button class="btn sm" data-act="trialstart" style="margin-top:10px">무료 체험 시작</button></div>';
+  if(t.enabled&&t.msg&&t.why!=='off')return '<p class="muted" style="font-size:12.5px;margin:10px 0 0">'+esc(t.msg)+'</p>';
+  return '';
+}
+// 체험 종료 7·3·1일 전: 그날 처음 열 때 한 번 앱 안에서 알려요 (같은 날 반복 안 함)
+function trialNotice(b){try{const v=b&&b.sub;if(!v||v.state!=='trial'||!v.trial||![7,3,1].includes(v.trial.daysLeft))return;const k='fu_trial_n_'+v.trial.end+'_'+v.trial.daysLeft;if(localStorage.getItem(k))return;localStorage.setItem(k,'1');setTimeout(()=>toast('무료 체험이 '+v.trial.daysLeft+'일 뒤('+v.trial.end.replace(/-/g,'.')+') 끝나요. 자동 결제는 없어요. 내 정보 → 요금제에서 확인해 주세요.'),600);}catch(e){}}
 function subBanner(){
   const b=Store.billing;if(!b||S.mode!=='coach')return '';
   const v=b.sub||{};
+  if(v.state==='trial'&&v.trial&&v.trial.daysLeft<=7)return '<div class="status" style="margin-top:10px'+(v.trial.daysLeft<=3?';color:#E0322A':'')+'"><span class="dot"'+(v.trial.daysLeft<=3?' style="background:#E0322A"':'')+'></span>무료 체험이 '+(v.trial.daysLeft?v.trial.daysLeft+'일 뒤':'오늘')+' 끝나요 ('+esc(v.trial.end.replace(/-/g,'.'))+'). 자동 결제는 없어요. <button class="rbtn" data-act="gotoplan" style="margin-left:6px">요금제 보기</button></div>';
   if(v.state==='expiring')return '<div class="status" style="margin-top:10px"><span class="dot"></span>요금제가 '+(v.daysLeft?v.daysLeft+'일 뒤':'오늘')+' 끝나요. 내 정보 → 요금제에서 연장을 신청해 주세요.</div>';
   if(b.enforce&&!v.ok)return '<div class="status" style="margin-top:10px;color:#E0322A"><span class="dot" style="background:#E0322A"></span>'+(b.scope==='academy'?'아카데미 요금제 이용 기간이 아니에요. 대표에게 문의해 주세요.':'요금제 이용 기간이 아니에요. 지난 기록은 볼 수 있고, 새 피드백·숙제·선수 승인은 요금제 신청 후 쓸 수 있어요.')+'</div>';
   if(v.ok&&b.used>=v.limit)return '<div class="status" style="margin-top:10px"><span class="dot"></span>요금제 선수 인원('+v.limit+'명)이 다 찼어요. 새 선수를 승인하려면 더 큰 요금제가 필요해요.</div>';
@@ -1424,7 +1448,7 @@ function subBanner(){
 }
 function subCard(){
   const b=Store.billing;if(!b)return '';
-  let h='<h2>요금제 <small>'+(b.scope==='academy'?'아카데미 요금제로 이용 중':'개인 코치')+'</small></h2><div class="card">'+subLine(b);
+  let h='<h2 id="planCard">요금제 <small>'+(b.scope==='academy'?'아카데미 요금제로 이용 중':'개인 코치')+'</small></h2><div class="card">'+subLine(b)+trialBox(b);
   const v=b.sub||{};
   if(b.scope==='academy'){
     h+='<p class="muted" style="font-size:13px;margin:8px 0 0">'+esc(b.academy?b.academy.name:'')+' 아카데미 전체 선수 수로 계산해요. 요금제 신청·변경은 아카데미 대표가 해요.</p></div>';
@@ -2157,10 +2181,13 @@ document.addEventListener('click',async e=>{
       const msg=l.status==='pending'?(l.coachId===ME?other+'의 요청을 거절할까요?':'연결 요청을 취소할까요?'):other+'와 연결을 해제할까요? 지금까지 주고받은 피드백은 남아 있어요.';
       ask(msg,l.status==='pending'?'확인':'해제',()=>{Store.del('links',v);render();},true);break;}
     case'join':await join();break;
+    case'gotoplan':flushLogs();S.tab='me';S.dd={};render();setTimeout(()=>{const h=document.getElementById('planCard');if(h)window.scrollTo({top:h.getBoundingClientRect().top+window.scrollY-70,behavior:'smooth'});},60);break;
+    case'trialstart':{const cb=document.getElementById('trialAgree');if(!cb||!cb.checked){toast('체험 조건을 확인하고 체크해 주세요.');break;}
+      try{const r=await API.req('/trial/start',{method:'POST',body:{agree:true}});await Store.load();toast('무료 체험을 시작했어요. '+r.trial.end.replace(/-/g,'.')+'까지 이용할 수 있어요.');}catch(err){toast(err.message);}render();break;}
     case'planreq':{const pl=((Store.billing||{}).plans||[]).find(x=>x.id===v);if(!pl)break;
       ask(pl.name+' ('+won(pl.price)+')을 신청할까요? 관리자가 확인한 뒤 입금 안내를 드려요. 지금 결제되지 않아요.','신청',async()=>{try{await API.req('/billing/request',{method:'POST',body:{plan:v}});await Store.load();toast('신청했어요. 관리자 확인 후 안내드릴게요.');}catch(err){toast(err.message);}render();});break;}
     case'paynow':{const pl=((Store.billing||{}).plans||[]).find(x=>x.id===v);if(!pl)break;
-      ask(pl.name+' '+won(pl.price)+'(부가세 포함)을 결제할까요?'+(S.pay&&S.pay.test?' (테스트 결제, 실제 출금 없음)':'')+' '+REFUND_NOTE,'결제',async()=>{try{const r=await FeedupPay.start(v);if(r){await Store.load();toast('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}catch(err){toast(err.message);}render();});break;}
+      ask(pl.name+' '+won(pl.price)+'(부가세 포함)을 결제할까요?'+(S.pay&&S.pay.test?' (테스트 결제, 실제 출금 없음)':'')+(((Store.billing||{}).sub||{}).state==='trial'?' 무료 체험 중에 결제하면 결제일부터 유료 기간이 시작되고 남은 체험 기간은 끝나요. 선수와 기록은 그대로예요.':'')+' '+REFUND_NOTE,'결제',async()=>{try{const r=await FeedupPay.start(v);if(r){await Store.load();toast('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}catch(err){toast(err.message);}render();});break;}
     case'plancancel':try{await API.req('/billing/request',{method:'POST',body:{cancel:true,plan:((Store.billing||{}).sub||{}).requested?Store.billing.sub.requested.plan:''}});await Store.load();toast('신청을 취소했어요.');}catch(err){toast(err.message);}render();break;
     case'accreate':{const n=(S.drafts.acname||'').trim();if(!n){toast('아카데미 이름을 적어 주세요.');break;}
       ask('"'+n+'" 아카데미를 만들까요? 내가 대표가 되고, 대표 포함 프로 4명까지 함께할 수 있어요.','만들기',async()=>{try{await API.req('/academy/create',{method:'POST',body:{name:n}});delete S.drafts.acname;await Store.load();toast('아카데미를 만들었어요. 아카데미 관리에서 프로 초대 코드를 보낼 수 있어요.');}catch(err){toast(err.message);}render();});break;}

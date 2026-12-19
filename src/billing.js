@@ -8,6 +8,9 @@
 //   sys/billing                      유료 운영 스위치 (enforce). 기본 꺼짐 = 기존과 똑같이 동작
 //   ratelimit/<키>                   로그인·가입 시도 제한
 //   verify/<회원ID>                  관리자 이메일 확인 표시 (메일 발송 서비스 연결 전 임시)
+//   sys/trial                        무료 체험 설정 (켜기, 기간, 인원, 대상, 기능). 기본 꺼짐
+//   trials/<c_코치ID | a_아카데미ID>  무료 체험 기록 (시작 당시 조건을 그대로 저장 → 설정을 바꿔도 이미 시작한 체험은 그대로)
+//   trials/u_<회원ID>                 이 회원이 무료 체험을 시작했다는 표시 (한 사람 최초 1회)
 
 /* ---------------- 확정 요금제 (이외 요금은 대표 결정 전까지 추가 금지) ---------------- */
 export const PLANS = {
@@ -47,6 +50,61 @@ export function payPeriod(cur, plan, today) {
   const start = (v.ok || v.state === 'scheduled') && cur.end >= today ? addDays(cur.end, 1) : today;
   return { start, end: planEnd(start, plan.months) };
 }
+
+/* ---------------- 무료 체험 (대표 지시 2026-12-19, docs/trial-growth.md) ----------------
+ * 카드 등록·자동 결제·자동 유료 전환 없음. 체험 시작일부터 기간을 세요(가입일 아님). 당일 포함 days 일.
+ * 체험이 끝나도 기록은 그대로. 유료 운영(enforce) 중에는 끝난 뒤 새 코치 기록 작성·선수 추가만 막혀요(열람 가능).
+ */
+export const TRIAL_MAX_DAYS = 90;      // 관리자가 고를 수 있는 체험 기간 상한
+export const TRIAL_MAX_EXTEND = 90;    // 한 번에 연장할 수 있는 일수 상한
+export const TRIAL_DEFAULT = {
+  enabled: false, days: 30, players: 20, pros: ACADEMY_MAX_PROS,
+  targets: { coach: true, academy: true },
+  features: { players: true, coachWrite: true },
+  existing: false,            // 체험을 처음 켠 날(launchedAt) 이전 가입 회원도 대상인지 (기본: 아니요 → docs/trial-growth.md 의 기존 회원 적용 보고)
+  launchedAt: null,
+};
+const clampInt = (v, lo, hi, d) => { const n = Math.floor(+v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+export function trialCfg(raw) {
+  const r = raw || {}, D = TRIAL_DEFAULT;
+  return {
+    enabled: !!r.enabled,
+    days: clampInt(r.days, 1, TRIAL_MAX_DAYS, D.days),
+    players: clampInt(r.players, 1, 200, D.players),
+    pros: clampInt(r.pros, 1, ACADEMY_MAX_PROS, D.pros),
+    targets: { coach: r.targets ? r.targets.coach !== false : true, academy: r.targets ? r.targets.academy !== false : true },
+    features: { players: r.features ? r.features.players !== false : true, coachWrite: r.features ? r.features.coachWrite !== false : true },
+    existing: !!r.existing,
+    launchedAt: typeof r.launchedAt === 'number' ? r.launchedAt : null,
+    updatedAt: r.updatedAt || null, updatedBy: r.updatedBy || null,
+  };
+}
+// 체험 기록 → 화면·권한용 상태. scheduled 는 생기지 않지만(시작일=오늘) 방어용
+export function trialView(t, today) {
+  today = today || kstDay();
+  if (!t || !isDate(t.start) || !isDate(t.end)) return null;
+  const state = t.start > today ? 'scheduled' : t.end < today ? 'ended' : 'active';
+  return {
+    state, ok: state === 'active', kind: t.kind || null, start: t.start, end: t.end,
+    days: dayDiff(t.start, t.end) + 1, daysLeft: dayDiff(today, t.end), players: t.players, pros: t.pros,
+    features: { players: !t.features || t.features.players !== false, coachWrite: !t.features || t.features.coachWrite !== false },
+    extended: (t.history || []).filter((h) => h.what === 'extend').length,
+  };
+}
+// 유료 구독 상태 + 체험. 유료 이용 중이면 유료가 우선, 정지(suspended)면 체험도 쓸 수 없어요
+export function withTrial(sub, trialDoc, today) {
+  const t = trialView(trialDoc, today);
+  if (!t) return sub;
+  const out = { ...sub, trial: t };
+  if (!sub.ok && t.ok && sub.state !== 'suspended') Object.assign(out, { state: 'trial', ok: true, limit: t.players, maxPros: t.pros, daysLeft: t.daysLeft });
+  return out;
+}
+// 체험 종료 알림 날짜 (앱 안 안내·웹 푸시 공통)
+export const TRIAL_NOTICE_DAYS = [7, 3, 1];
+// 체험 시작 전 안내 문구 버전 (동의 기록에 같이 저장)
+export const TRIAL_NOTICE_VERSION = '2026-12-trial-v1';
+// 결제 전 안내 문구 버전 (주문 기록에 같이 저장)
+export const PAY_NOTICE_VERSION = '2026-12-pay-v1';
 
 /* ---------------- 환불 계산 (대표 승인 2026-12-18, docs/approval-vat-refund.md 3장) ----------------
  * 모든 금액은 부가세 포함 최종 결제 금액 기준. 원 미만은 버림(소비자에게 유리하게).
@@ -130,6 +188,11 @@ export function makeBilling(h) {
   const parse = (r) => JSON.parse(r.data);
 
   async function billingOn(env) { const s = await getDoc(env, 'sys', 'billing'); return !!(s && s.enforce); }
+  async function getTrialCfg(env) { return trialCfg(await getDoc(env, 'sys', 'trial')); }
+  // 유료 구독 + 무료 체험을 합친 이용 상태 (권한 판단은 항상 서버에서 이 값으로)
+  async function subFor(env, subject) {
+    return withTrial(subView(await getDoc(env, 'subs', subject)), await getDoc(env, 'trials', subject));
+  }
 
   /* ----- 아카데미 소속 ----- */
   async function memberOf(env, uid) {
@@ -164,10 +227,10 @@ export function makeBilling(h) {
   async function entitlement(env, coachId) {
     const am = await memberOf(env, coachId);
     if (am && am.pro) {
-      const sub = subView(await getDoc(env, 'subs', 'a_' + am.id));
+      const sub = await subFor(env, 'a_' + am.id);
       return { scope: 'academy', academyId: am.id, academyName: am.academy.name, owner: am.owner, sub, subject: 'a_' + am.id };
     }
-    return { scope: 'coach', sub: subView(await getDoc(env, 'subs', 'c_' + coachId)), subject: 'c_' + coachId, owner: !!(am && am.owner), academyId: am ? am.id : null, academyName: am ? am.academy.name : null, pendingAcademy: !!(am && !am.active) };
+    return { scope: 'coach', sub: await subFor(env, 'c_' + coachId), subject: 'c_' + coachId, owner: !!(am && am.owner), academyId: am ? am.id : null, academyName: am ? am.academy.name : null, pendingAcademy: !!(am && !am.active) };
   }
   // 인원 계산에 들어가는 선수 (아카데미는 전체 프로 합산, 같은 선수는 한 번만)
   async function scopePlayers(env, ent, coachId) {
@@ -179,19 +242,27 @@ export function makeBilling(h) {
   // 새 선수 승인 전 검사. 문제가 없으면 null
   async function canAddPlayer(env, coachId, playerId) {
     const ent = await entitlement(env, coachId);
+    const on = await billingOn(env);
+    if (ent.sub.state === 'trial') {
+      // 체험 조건(인원·선수 추가 기능)은 유료 운영 중에만 적용해요. 운영 전에는 체험을 시작해도 기존보다 불리해지지 않게
+      if (!on) return null;
+      if (!ent.sub.trial.features.players) return '무료 체험에서는 선수 추가를 쓸 수 없어요. 요금제를 이용해 주세요.';
+    }
     if (!ent.sub.ok) {
-      if (await billingOn(env)) return ent.scope === 'academy' ? '아카데미 요금제 이용 기간이 아니에요. 아카데미 대표에게 문의해 주세요.' : '요금제 이용 기간이 아니에요. 내 정보 → 요금제에서 신청해 주세요.';
+      if (on) return ent.scope === 'academy' ? '아카데미 요금제 이용 기간이 아니에요. 아카데미 대표에게 문의해 주세요.' : '요금제 이용 기간이 아니에요. 내 정보 → 요금제에서 신청해 주세요.';
       return null; // 유료 운영 전: 기존과 똑같이 제한 없음
     }
     const set = await scopePlayers(env, ent, coachId);
     if (set.has(playerId)) return null;
-    if (set.size >= ent.sub.limit) return (ent.scope === 'academy' ? '아카데미' : '요금제') + ' 선수 인원(' + ent.sub.limit + '명)이 다 찼어요. 더 큰 요금제로 바꾸거나 연결을 정리해 주세요.';
+    if (set.size >= ent.sub.limit) return ent.sub.state === 'trial' ? '무료 체험 선수 인원(' + ent.sub.limit + '명)이 다 찼어요. 요금제를 이용하면 더 등록할 수 있어요.' : (ent.scope === 'academy' ? '아카데미' : '요금제') + ' 선수 인원(' + ent.sub.limit + '명)이 다 찼어요. 더 큰 요금제로 바꾸거나 연결을 정리해 주세요.';
     return null;
   }
   // 코치가 쓰는 기록(피드백·숙제·일정·코치 레슨·코치 항목): 유료 운영 중에는 구독이 있어야 해요
   async function coachWriteOk(env, coachId) {
     if (!(await billingOn(env))) return true;
-    return (await entitlement(env, coachId)).sub.ok;
+    const sub = (await entitlement(env, coachId)).sub;
+    if (sub.state === 'trial') return sub.trial.features.coachWrite;
+    return sub.ok;
   }
   /* ----- 동시 요청 보호 -----
      D1(SQLite)은 SQL 문장 하나를 한 번에 하나씩 처리해요. 그래서 "정원 확인"과 "저장"을 UPDATE 한 문장의 WHERE 안에 넣으면
@@ -222,7 +293,7 @@ export function makeBilling(h) {
       conds.push(`NOT EXISTS (SELECT 1 FROM docs l WHERE l.col='links' AND l.player=? AND l.coach<>? AND l.coach IN (${ACTIVE_PROS}) AND ${ACTIVE('l')} AND ${GOLF('l')})`);
       binds.push(cur.playerId, coachId, ent.academyId);
     }
-    if (ent.sub.ok) {
+    if (ent.sub.ok && (ent.sub.state !== 'trial' || (await billingOn(env)))) {
       const scope = ent.scope === 'academy' ? `l.coach IN (${ACTIVE_PROS})` : 'l.coach=?';
       conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND ${scope} AND ${ACTIVE('l')} AND ${GOLF('l')} AND l.player<>?) < ?`);
       binds.push(ent.scope === 'academy' ? ent.academyId : coachId, cur.playerId, ent.sub.limit);
@@ -253,8 +324,75 @@ export function makeBilling(h) {
     const ent = await entitlement(env, ME);
     const used = (await scopePlayers(env, ent, ME)).size;
     const out = { enforce: await billingOn(env), scope: ent.scope, sub: ent.sub, used, plans: Object.values(PLANS) };
+    out.trial = await trialState(env, ME, prof);
     if (am) out.academy = { id: am.id, name: am.academy.name, owner: am.owner, status: am.member.status, pro: am.pro };
     return out;
+  }
+
+  /* ----- 무료 체험: 대상 확인 · 시작 ----- */
+  // 이 회원이 체험할 대상(개인 코치 c_ / 아카데미 대표 a_)과 시작 가능 여부. 화면 안내와 서버 판정에 같이 써요
+  async function trialCheck(env, ME, prof, cfg) {
+    cfg = cfg || (await getTrialCfg(env));
+    const am = await memberOf(env, ME);
+    const isCoach = !!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)));
+    let kind = null, subject = null;
+    if (am && am.owner) { kind = 'academy'; subject = 'a_' + am.id; }
+    else if (am && am.pro) return { ok: false, why: 'pro', msg: '아카데미 소속 프로는 아카데미 대표가 체험을 시작해요.' };
+    else if (isCoach) { kind = 'coach'; subject = 'c_' + ME; }
+    else return { ok: false, why: 'notcoach', msg: '코치 기능을 먼저 켜 주세요.' };
+    const base = { kind, subject };
+    const no = (why, msg) => ({ ...base, ok: false, why, msg });
+    const mine = await getDoc(env, 'trials', 'u_' + ME), rec = await getDoc(env, 'trials', subject);
+    if (rec) return no('used', '이미 무료 체험을 이용했어요.');
+    if (mine) return no('used', '무료 체험은 한 사람당 처음 한 번만 이용할 수 있어요.');
+    if (!cfg.enabled) return no('off', '지금은 무료 체험을 받지 않아요.');
+    if (!cfg.targets[kind]) return no('target', kind === 'academy' ? '아카데미는 지금 무료 체험 대상이 아니에요.' : '개인 코치는 지금 무료 체험 대상이 아니에요.');
+    // 유료 요금제를 쓴 적이 있으면(개인·아카데미 모두) 체험 대상이 아니에요. 이용 중이면 당연히 아니고요
+    for (const sj of [...new Set([subject, 'c_' + ME])]) {
+      const sub = await getDoc(env, 'subs', sj);
+      if (sub && (sub.start || (sub.history || []).some((x) => x.what === 'approve' || x.what === 'set'))) return no('paid', '이미 유료 요금제를 이용한 적이 있어 무료 체험 대상이 아니에요.');
+      const paid = await env.DB.prepare("SELECT 1 AS x FROM docs WHERE col='payments' AND json_extract(data,'$.subject')=? LIMIT 1").bind(sj).first();
+      if (paid) return no('paid', '이미 유료 요금제를 이용한 적이 있어 무료 체험 대상이 아니에요.');
+    }
+    if (!cfg.existing && cfg.launchedAt) {
+      const u = await env.DB.prepare('SELECT created FROM users WHERE id=?').bind(ME.slice(2)).first();
+      if (u && u.created < cfg.launchedAt) return no('existing', '무료 체험은 체험 시작(' + kstDay(cfg.launchedAt) + ') 이후 가입한 회원부터 이용할 수 있어요.');
+    }
+    return { ...base, ok: true };
+  }
+  // 체험 시작: 기록 2개(대상·사람)를 한 번에 넣어요. 둘 중 하나라도 이미 있으면 통째로 실패 → 중복·동시 시작 방지
+  async function startTrial(env, ME, b, prof) {
+    const cfg = await getTrialCfg(env);
+    const chk = await trialCheck(env, ME, prof, cfg);
+    if (!chk.ok) return fail(chk.msg, chk.why === 'used' || chk.why === 'paid' ? 409 : 403);
+    if (!b || b.agree !== true) return fail('무료 체험 안내를 확인하고 동의해 주세요.');
+    const today = kstDay(), now = Date.now();
+    const rec = {
+      subject: chk.subject, kind: chk.kind, by: ME, start: today, end: addDays(today, cfg.days - 1), days: cfg.days,
+      players: cfg.players, pros: chk.kind === 'academy' ? cfg.pros : 0, features: { ...cfg.features },
+      startedAt: now, notice: { version: TRIAL_NOTICE_VERSION, at: now }, history: [{ what: 'start', start: today, end: addDays(today, cfg.days - 1), at: now, by: ME }],
+    };
+    const ins = (id, data) => env.DB.prepare('INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES(?,?,?,?,?,?,?)')
+      .bind('trials', id, ME, null, chk.kind === 'academy' ? chk.subject.slice(2) : null, JSON.stringify(data), now);
+    try {
+      await env.DB.batch([ins(chk.subject, rec), ins('u_' + ME, { subject: chk.subject, at: now })]);
+    } catch (e) {
+      if (/UNIQUE|constraint/i.test(String(e && e.message))) return fail('이미 무료 체험을 이용했어요.', 409);
+      throw e;
+    }
+    return J({ ok: true, trial: trialView(rec, today) });
+  }
+  async function trialPublic(env) { const c = await getTrialCfg(env); return { enabled: c.enabled, days: c.days, players: c.players, pros: c.pros, targets: c.targets }; }
+  // 화면용: 체험 설정 요약 + 내 체험 상태 + 시작 가능 여부
+  async function trialState(env, ME, prof) {
+    const cfg = await getTrialCfg(env);
+    const chk = await trialCheck(env, ME, prof, cfg);
+    const rec = chk.subject ? await getDoc(env, 'trials', chk.subject) : null;
+    return {
+      enabled: cfg.enabled, days: cfg.days, players: cfg.players, pros: cfg.pros, targets: cfg.targets,
+      canStart: chk.ok, why: chk.ok ? null : chk.why, msg: chk.ok ? null : chk.msg, kind: chk.kind || null,
+      mine: rec ? trialView(rec) : null, noticeDays: TRIAL_NOTICE_DAYS,
+    };
   }
 
   /* ----- 코치·대표: 요금제 신청 (결제 없이 관리자 승인) ----- */
@@ -358,9 +496,12 @@ export function makeBilling(h) {
     if (!m || m.academyId !== id || target === ME) return fail('소속 프로를 찾지 못했어요.', 404);
     if (act === 'approve') {
       if (m.status === 'active') return J({ ok: true });
-      if ((await prosOf(env, id, am.academy)).length >= ACADEMY_MAX_PROS) return fail('소속 프로는 대표 포함 아카데미당 최대 ' + ACADEMY_MAX_PROS + '명이에요.', 409);
       // 구독 중이면 들어올 프로의 선수까지 더해도 인원 안인지 확인 (같은 선수는 한 번만)
-      const sub = subView(await getDoc(env, 'subs', 'a_' + id));
+      // 무료 체험 조건(프로 수·선수 인원)은 유료 운영 중에만 적용해요
+      const full = await subFor(env, 'a_' + id), on = await billingOn(env);
+      const sub = full.state === 'trial' && !on ? { ok: false } : full;
+      const maxPros = full.state === 'trial' && on ? Math.min(ACADEMY_MAX_PROS, full.maxPros || ACADEMY_MAX_PROS) : ACADEMY_MAX_PROS;
+      if ((await prosOf(env, id, am.academy)).length >= maxPros) return fail('소속 프로는 대표 포함 아카데미당 최대 ' + maxPros + '명이에요.', 409);
       if (sub.ok) {
         const pros = await prosOf(env, id, am.academy);
         const set = new Set();
@@ -369,7 +510,7 @@ export function makeBilling(h) {
       }
       // 최종 판정: 대표 포함 4명, 구독 중이면 선수 합계까지 한 문장으로 확인하며 저장 (동시 승인 보호)
       const conds = [`json_extract(data,'$.status')<>'active'`, `json_extract(data,'$.academyId')=?`, `(SELECT COUNT(*) FROM docs m WHERE m.col='amember' AND m.coach=? AND json_extract(m.data,'$.status')='active') < ?`];
-      const binds = [id, id, ACADEMY_MAX_PROS];
+      const binds = [id, id, maxPros];
       if (sub.ok) {
         conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND (l.coach IN (${ACTIVE_PROS}) OR l.coach=?) AND ${ACTIVE('l')} AND ${GOLF('l')}) <= ?`);
         binds.push(id, target, sub.limit);
@@ -378,7 +519,7 @@ export function makeBilling(h) {
       if (!n) {
         const now = await getDoc(env, 'amember', target);
         if (now && now.status === 'active' && now.academyId === id) return J({ ok: true });
-        return fail('동시에 들어온 다른 승인 때문에 정원(대표 포함 ' + ACADEMY_MAX_PROS + '명 또는 선수 인원)을 넘어 승인하지 못했어요.', 409);
+        return fail('동시에 들어온 다른 승인 때문에 정원(대표 포함 ' + maxPros + '명 또는 선수 인원)을 넘어 승인하지 못했어요.', 409);
       }
       return J({ ok: true });
     }
@@ -494,7 +635,7 @@ export function makeBilling(h) {
       t.hwRate = t.hwTot ? Math.round(t.hwDone / t.hwTot * 100) : null;
       trend.push(t);
     }
-    const sub = subView(await getDoc(env, 'subs', 'a_' + am.id));
+    const sub = await subFor(env, 'a_' + am.id);
     return J({
       ...base, code: a.code || null, sub, maxPros: ACADEMY_MAX_PROS, enforce: await billingOn(env),
       plans: Object.values(PLANS).filter((p) => p.kind === 'academy'),
@@ -667,6 +808,122 @@ export function makeBilling(h) {
     return J({ ok: true });
   }
 
+  /* ----- 관리자: 무료 체험 설정 · 회원별 연장 · 목록 ----- */
+  async function trialList(env) {
+    const rows = (await env.DB.prepare("SELECT id,data FROM docs WHERE col='trials' AND id NOT LIKE 'u!_%' ESCAPE '!'").all()).results || [];
+    const today = kstDay(), out = [];
+    for (const r of rows) {
+      const t = parse(r);
+      let name = '', email = '';
+      if (r.id.startsWith('a_')) { const a = await getDoc(env, 'academies', r.id.slice(2)); name = a ? a.name : '(닫힌 아카데미)'; }
+      else { const p = await getDoc(env, 'profiles', r.id.slice(2)); name = p ? p.name : '(탈퇴 회원)'; }
+      const u = t.by ? await env.DB.prepare('SELECT email FROM users WHERE id=?').bind(String(t.by).slice(2)).first() : null;
+      email = u ? u.email : '';
+      const sub = subView(await getDoc(env, 'subs', r.id), today);
+      out.push({ subject: r.id, kind: t.kind, name, email, startedAt: t.startedAt, ...trialView(t, today), paid: sub.ok || sub.state === 'scheduled', paidState: sub.state, history: (t.history || []).slice(-20) });
+    }
+    return out.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  }
+  async function adminTrial(env, admin, b, m) {
+    const cur = trialCfg(await getDoc(env, 'sys', 'trial'));
+    if (m === 'GET') return J({ cfg: cur, defaults: TRIAL_DEFAULT, maxDays: TRIAL_MAX_DAYS, maxExtend: TRIAL_MAX_EXTEND, today: kstDay(), trials: await trialList(env) });
+    if (b.action === 'config') {
+      // 바뀐 설정은 이후에 체험을 시작하는 회원부터 적용돼요. 이미 시작한 체험 기록은 건드리지 않아요
+      const raw = (await getDoc(env, 'sys', 'trial')) || {};
+      const next = trialCfg({ ...cur, ...pick(b, ['enabled', 'days', 'players', 'pros', 'existing']), targets: b.targets || cur.targets, features: b.features || cur.features });
+      if (next.enabled && !cur.launchedAt) next.launchedAt = Date.now();
+      else next.launchedAt = cur.launchedAt;
+      next.updatedAt = Date.now(); next.updatedBy = admin.email;
+      const { updatedAt, updatedBy, ...snap } = next;
+      await putDoc(env, 'sys', 'trial', { ...next, history: [...(raw.history || []).slice(-49), { ...snap, at: next.updatedAt, by: admin.email }] }, {});
+      return J({ ok: true, cfg: next });
+    }
+    if (b.action === 'extend') {
+      const subject = str(b.subject, 60);
+      const t = await getDoc(env, 'trials', subject);
+      if (!t || subject.startsWith('u_')) return fail('체험 기록을 찾지 못했어요.', 404);
+      const days = Math.floor(+b.days);
+      if (!(days >= 1 && days <= TRIAL_MAX_EXTEND)) return fail('연장 일수는 1~' + TRIAL_MAX_EXTEND + '일 사이로 적어 주세요. (체험 기간 단축은 할 수 없어요)');
+      const today = kstDay();
+      // 이미 끝난 체험은 오늘부터 다시 이어지게, 진행 중이면 만료일 다음 날부터 늘려요. 줄이는 방법은 없어요
+      const base = t.end >= today ? t.end : addDays(today, -1);
+      const end = addDays(base, days);
+      const next = { ...t, end, history: [...(t.history || []).slice(-49), { what: 'extend', days, from: t.end, end, memo: str(b.memo, 200), at: Date.now(), by: admin.email }] };
+      const n = await guardedUpdate(env, 'trials', subject, next, { owner: t.by || null, coach: subject.startsWith('a_') ? subject.slice(2) : null }, "json_extract(data,'$.end')=?", [t.end]);
+      if (!n) return fail('다른 변경과 겹쳤어요. 새로고침 후 다시 시도해 주세요.', 409);
+      return J({ ok: true, trial: trialView(next, today) });
+    }
+    return fail('지원하지 않는 작업이에요.');
+  }
+  const pick = (o, keys) => { const r = {}; keys.forEach((k) => { if (o[k] !== undefined) r[k] = o[k]; }); return r; };
+
+  /* ----- 관리자: 성장 지표 ----- */
+  // month(YYYY-MM) 기준 월간, 그 해 연간, 전체. 테스트 결제 제외, 취소 금액 반영
+  async function adminGrowth(env, url) {
+    const all = async (q, ...b) => ((await env.DB.prepare(q).bind(...b).all()).results || []);
+    const today = kstDay();
+    const qm = url && url.searchParams.get('month');
+    const month = /^\d{4}-\d{2}$/.test(qm || '') ? qm : today.slice(0, 7), year = month.slice(0, 4);
+    const inM = (t) => t != null && kstDay(t).slice(0, 7) === month, inY = (t) => t != null && kstDay(t).slice(0, 4) === year;
+    const users = await all('SELECT id,created FROM users');
+    const pays = (await all("SELECT data FROM docs WHERE col='payments'")).map(parse).filter((p) => !p.test);
+    const net = (p) => (+p.amount || 0) - (p.cancelled ? (p.cancelledAmount != null ? +p.cancelledAmount || 0 : +p.amount || 0) : 0);
+    const rev = (f) => pays.filter((p) => f(String(p.date || ''))).reduce((a, p) => a + net(p), 0);
+    const subs = {}; (await all("SELECT id,data FROM docs WHERE col='subs'")).forEach((r) => { subs[r.id] = parse(r); });
+    const trials = (await all("SELECT id,data FROM docs WHERE col='trials' AND id NOT LIKE 'u!_%' ESCAPE '!'")).map((r) => ({ subject: r.id, ...parse(r) }));
+    // 체험 후 유료 전환: 체험 시작 이후 그 대상의 실제 결제(테스트 제외)나 관리자 승인 유료 구독이 생긴 경우
+    const convAt = (t) => {
+      const ps = pays.filter((p) => p.subject === t.subject && net(p) > 0 && (p.at || Date.parse(p.date)) >= t.startedAt).map((p) => p.at || Date.parse(p.date));
+      const hs = ((subs[t.subject] || {}).history || []).filter((h) => (h.what === 'approve' || h.what === 'set') && h.at >= t.startedAt).map((h) => h.at);
+      const xs = ps.concat(hs);
+      return xs.length ? Math.min(...xs) : null;
+    };
+    const tv = trials.map((t) => ({ ...t, view: trialView(t, today), conv: convAt(t) }));
+    const endDay = (t) => t.view.end, ended = (t) => t.view.state === 'ended';
+    const finished = tv.filter((t) => ended(t) || t.conv);
+    const converted = tv.filter((t) => t.conv);
+    const rate = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : null);
+    // 체험 중 활동: 체험 기간 안에 승인된 선수 연결, 쓰인 레슨·피드백
+    const coachesOf = async (t) => t.subject.startsWith('a_') ? (await all("SELECT id FROM docs WHERE col='amember' AND coach=? AND json_extract(data,'$.status')='active'", t.subject.slice(2))).map((r) => r.id) : [t.subject.slice(2)];
+    const during = [];
+    let dPlayers = 0, dLessons = 0, dFeedback = 0;
+    for (const t of tv) {
+      const cs = await coachesOf(t);
+      const from = Date.parse(t.view.start + 'T00:00:00+09:00'), to = Date.parse(addDays(t.view.end, 1) + 'T00:00:00+09:00');
+      let pl = 0, le = 0, fb = 0;
+      if (cs.length) {
+        const ph = cs.map(() => '?').join(',');
+        pl = ((await env.DB.prepare(`SELECT COUNT(DISTINCT player) AS n FROM docs WHERE col='links' AND id NOT LIKE '%!_!_pt' ESCAPE '!' AND coach IN (${ph}) AND json_extract(data,'$.approvedAt')>=? AND json_extract(data,'$.approvedAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
+        le = ((await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE col='lessons' AND coach IN (${ph}) AND json_extract(data,'$.createdAt')>=? AND json_extract(data,'$.createdAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
+        fb = ((await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE col='feedback' AND coach IN (${ph}) AND json_extract(data,'$.createdAt')>=? AND json_extract(data,'$.createdAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
+      }
+      dPlayers += pl; dLessons += le; dFeedback += fb;
+      during.push({ subject: t.subject, kind: t.kind, start: t.view.start, end: t.view.end, state: t.view.state, converted: !!t.conv, players: pl, lessons: le, feedback: fb });
+    }
+    // 활동 회원: 최근 30일 안에 기록을 쓴 코치·선수 (근사값: 코치는 피드백·숙제·레슨·일정, 선수는 연습일지·레슨·라운드)
+    const since = Date.now() - 30 * 864e5;
+    const activeCoaches = ((await env.DB.prepare("SELECT COUNT(DISTINCT coach) AS n FROM docs WHERE col IN ('feedback','homework','lessons','gclass') AND coach LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
+    const activePlayers = ((await env.DB.prepare("SELECT COUNT(DISTINCT player) AS n FROM docs WHERE col IN ('logs','lessons','rounds') AND player LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
+    const block = (f) => ({
+      signups: users.filter((u) => f(u.created)).length,
+      trialStarts: tv.filter((t) => f(t.startedAt)).length,
+      trialEnds: tv.filter((t) => ended(t) && f(Date.parse(endDay(t) + 'T12:00:00+09:00'))).length,
+      conversions: converted.filter((t) => f(t.conv)).length,
+    });
+    const M = block(inM), Y = block(inY), T = block(() => true);
+    return J({
+      today, month, year,
+      month_: { ...M, revenue: rev((d) => d.slice(0, 7) === month) },
+      year_: { ...Y, revenue: rev((d) => d.slice(0, 4) === year) },
+      total: { ...T, revenue: rev(() => true), users: users.length },
+      trialNow: tv.filter((t) => t.view.state === 'active' && !t.conv).length,
+      conversionRate: rate(converted.length, finished.length), finished: finished.length, converted: converted.length,
+      activeCoaches, activePlayers,
+      duringTrial: { players: dPlayers, lessons: dLessons, feedback: dFeedback, list: during.sort((a, b) => String(b.start).localeCompare(String(a.start))).slice(0, 200) },
+      notes: ['전환율 = 유료 전환 ÷ (체험이 끝났거나 전환한 체험)', '활동 회원은 최근 30일 기록 기준 근사값', '매출은 결제일 기준, 테스트 결제 제외, 취소 금액 차감(부가세 포함)'],
+    });
+  }
+
   /* ----- 매일 알림: 만료 7일·1일 전, 만료일, 만료 다음 날 (무료 웹 푸시) ----- */
   async function expiryReminders(env, pushTo) {
     const today = kstDay();
@@ -683,6 +940,17 @@ export function makeBilling(h) {
       sent += await pushTo(env, to, { title, body: '만료일 ' + s.end + ' · 연장은 내 정보 → 요금제에서 신청해 주세요.', url: '/', tag: 'sub-' + r.id + '-' + left,
         en: { title: left < 0 ? 'Your FeedUp plan has ended' : left === 0 ? 'Your FeedUp plan ends today' : 'Your FeedUp plan ends in ' + left + ' day(s)', body: 'Ends ' + s.end + ' · Renew in My page → Plan.' } });
     }
+    // 무료 체험 종료 7·3·1일 전 (유료 이용 중이면 보내지 않아요). 자동 결제·자동 전환은 없다는 안내를 같이 보내요
+    const trs = (await env.DB.prepare("SELECT id,data FROM docs WHERE col='trials' AND id NOT LIKE 'u!_%' ESCAPE '!'").all()).results || [];
+    for (const r of trs) {
+      const t = trialView(parse(r), today);
+      if (!t || !t.ok || !TRIAL_NOTICE_DAYS.includes(t.daysLeft)) continue;
+      if (subView(await getDoc(env, 'subs', r.id), today).ok) continue;
+      let to = r.id.slice(2);
+      if (r.id.startsWith('a_')) { const a = await getDoc(env, 'academies', to); if (!a) continue; to = a.ownerId; }
+      sent += await pushTo(env, to, { title: 'FeedUp 무료 체험이 ' + t.daysLeft + '일 뒤 끝나요', body: '종료일 ' + t.end + ' · 자동 결제는 없어요. 계속 쓰려면 내 정보 → 요금제에서 선택해 주세요. 기록은 그대로 남아요.', url: '/', tag: 'trial-' + r.id + '-' + t.daysLeft,
+        en: { title: 'Your FeedUp free trial ends in ' + t.daysLeft + ' day(s)', body: 'Ends ' + t.end + ' · No automatic payment. Choose a plan in My page → Plan. Your records stay.' } });
+    }
     // 오래된 로그인 제한 기록 정리
     await env.DB.prepare("DELETE FROM docs WHERE col='ratelimit' AND updated<?").bind(Date.now() - 2 * 864e5).run();
     return sent;
@@ -692,5 +960,6 @@ export function makeBilling(h) {
     billingOn, memberOf, entitlement, canAddPlayer, approveLink, coachWriteOk, academyDup, PAY_MSG, billingState, requestPlan, planSubject,
     create, join, manage, transfer, overview, rlLocked, rlHit, rlKey, ipOf,
     adminBilling, adminSub, adminPayment, adminRefund, adminEnforce, adminVerify, expiryReminders,
+    trialState, trialPublic, startTrial, adminTrial, adminGrowth, subFor,
   };
 }

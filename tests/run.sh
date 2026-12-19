@@ -15,6 +15,7 @@ $WR d1 execute DB --local --config "$CFG" --persist-to .state/api  --file ../sch
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/race --file ../schema.sql >/dev/null
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/pay  --file ../schema.sql >/dev/null
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/minor --file ../schema.sql >/dev/null
+$WR d1 execute DB --local --config "$CFG" --persist-to .state/trial --file ../schema.sql >/dev/null
 
 echo "▶ 로컬 서버 시작 (port $PORT)"
 if curl -s -o /dev/null "http://localhost:$PORT/"; then echo "port $PORT 이 이미 사용 중이에요. PORT=다른번호 로 실행해 주세요."; exit 1; fi
@@ -40,3 +41,6 @@ node pay.test.mjs
 
 echo "▶ 만 14세 미만 보호자 동의 테스트 (기존 회원·소급 확인·증빙)"
 node minor.test.mjs
+
+echo "▶ 무료 체험 테스트 (중복·동시 시작·연장·종료·유료 전환·성장 지표)"
+node trial.test.mjs

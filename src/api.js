@@ -1198,6 +1198,8 @@ export async function onRequest({ request: req, env, params }) {
     }
     // 포트원 웹훅: 로그인 없이 오지만 서명이 맞을 때만 처리 (src/pay.js)
     if (path === '/pay/webhook' && m === 'POST') return await pay().webhook(req, env);
+    // 무료 체험 공개 조건 (가입 화면 안내용, 로그인 전). 개인정보 없음
+    if (path === '/trial/info' && m === 'GET') { const c = await billing().trialPublic(env); return J(c); }
     if (path === '/auth/signup' && m === 'POST') return await signup(req, env);
     if (path === '/auth/login' && m === 'POST') return await login(req, env);
     if (path === '/auth/logout' && m === 'POST') return await logout(req, env);
@@ -1226,6 +1228,7 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/pay/config' && m === 'GET') return pay().config(env, await isAdmin(env, user));
     if (path === '/pay/prepare' && m === 'POST') return await pay().prepare(env, ME, user, await isAdmin(env, user), await body(req), billing());
     if (path === '/pay/complete' && m === 'POST') return await pay().complete(env, ME, await body(req));
+    if (path === '/trial/start' && m === 'POST') return await billing().startTrial(env, ME, await body(req), await getDoc(env, 'profiles', ME));
     if (path === '/billing/request' && m === 'POST') return await billing().requestPlan(env, ME, await body(req), await getDoc(env, 'profiles', ME));
     if (path === '/academy' && m === 'GET') return await billing().overview(env, ME, new URL(req.url));
     if (path === '/academy/create' && m === 'POST') return await billing().create(env, ME, await body(req));
@@ -1241,6 +1244,8 @@ export async function onRequest({ request: req, env, params }) {
       if (path === '/admin/billing/refund' && m === 'POST') return await B.adminRefund(env, user, await body(req));
       if (path === '/admin/billing/enforce' && m === 'POST') return await B.adminEnforce(env, user, await body(req));
       if (path === '/admin/verify' && m === 'POST') return await B.adminVerify(env, user, await body(req));
+      if (path === '/admin/billing/trial' && (m === 'GET' || m === 'POST')) return await B.adminTrial(env, user, m === 'POST' ? await body(req) : {}, m);
+      if (path === '/admin/billing/growth' && m === 'GET') return await B.adminGrowth(env, new URL(req.url));
     }
     if (path === '/docs' && m === 'POST') return await write(env, ME, await body(req));
     if (path === '/code' && m === 'POST') return await makeCode(env, ME, await body(req));
