@@ -120,12 +120,20 @@ const GUARDIAN_EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\
 // 이런 회원은 새 기록 작성 등 개인정보 처리가 따르는 쓰기를 막고, 기존 기록 조회(GET)·탈퇴·보호자 동의 요청만 허용해요.
 // 기존 회원의 자료는 자동으로 지우지 않아요 (2026-12-18 대표 지시)
 // 2026-12-19 대표 결정: 정책 시행 전에 가입한 기존 회원은 이번 정책으로 이용 권한을 바꾸지 않아요 (확인 대상으로 따로 관리).
-// 보호자가 동의를 거부해도 기존 회원은 제한하지 않아요 (대표 결정 2026-12-19, 보호자 정보만 파기)
+// 기존 회원은 법정대리인이 명시적으로 동의를 거부한 경우(관리자가 개별 기록, grefused)에만 새 기록 작성·수정이 제한되고,
+// 동의가 확인될 때까지 유지돼요 (보호자 정보를 다시 내도 풀리지 않음). 조회·탈퇴는 계속 가능 (대표 최종 보완 지시 2026-12-19)
 async function minorBlocked(env, ME, user) {
   const c = await getDoc(env, 'consents', ME);
   if (!(c && c.age14 === false && c.gstatus !== 'confirmed')) return false;
-  if (await isLegacyMinor(env, c, user && user.created)) return false;
+  if (await isLegacyMinor(env, c, user && user.created)) return !!c.grefused || c.gstatus === 'rejected';
   return true;
+}
+// 보호자 동의가 확인되지 않은 만 14세 미만(기존 회원 포함)은 가입 당시 동의 범위에 없던 새 처리를 할 수 없어요:
+// 유료 이용 신청·결제(구매자 정보 수집, 미성년자 계약), 무료 체험 시작(체험 기록 수집). 기존 기능 이용은 그대로
+const MINOR_NEW_PROCESSING = ['/trial/start', '/pay/prepare']; // 유료 이용 신청(/billing/request)은 신청 취소를 빼고 아래 경로에서 확인
+async function minorNeedsConsent(env, ME) {
+  const c = await getDoc(env, 'consents', ME);
+  return !!(c && c.age14 === false && c.gstatus !== 'confirmed');
 }
 // 동의 이력: 동의서를 덮어쓸 때 이전 동의의 요지(버전·일시·나이 구분·보호자 확인 상태)를 남겨요. 보호자 연락처는 남기지 않아요
 function consentSnap(c) {
@@ -777,6 +785,8 @@ async function giveConsent(env, ME, b, user) {
   if (prev && prev.age14 === false && next.age14 === false) {
     // 기존 가입(확인 기록 없음)·소급 확인 중이던 회원은 소급 절차로 이어가요 (가입 취소 대상 아님)
     if (prev.retro || !prev.gstatus || (await isLegacyMinor(env, null, user && user.created))) next = { ...next, retro: true };
+    // 법정대리인이 거부한 기록은 다시 동의해도 남아요 (관리자가 동의를 확인해야 풀림)
+    if (prev.grefused && prev.gstatus !== 'confirmed') next = { ...next, grefused: true };
     // 신규 가입: 확인 기한은 처음 개인정보를 수집한 때부터 세요 (다시 동의해도 늘어나지 않게)
     else next = { ...next, collectedAt: minorCollectedAt(prev) };
     // 재동의(약관 버전 변경 등) 때 같은 보호자로 이미 확인된 회원은 이용을 막지 않고, 새 버전 보호자 재확인 필요로 표시만 해요
@@ -924,14 +934,15 @@ async function adminMinors(env, admin, b) {
       Object.assign(ev, { method, replyAt, replyFrom: replyFrom || null, matches: method === 'email' ? replyFrom === g.email : null, ref, memo, guardianName: g.name || null });
       const gconfirm = { at: now, method, version: c.version || null };
       next = { ...c, gstatus: 'confirmed', gconfirm, greconfirm: false };
-      delete next.greject; delete next.grejectAt;
+      delete next.greject; delete next.grejectAt; delete next.grefused; // 동의 확인 → 정상 이용 재개
     } else if (b.action === 'reject') {
       if (c.gstatus === 'confirmed') return fail('확인된 회원은 거부로 바꿀 수 없어요.');
-      // 동의 거부·미확인: 회원 동의서의 보호자 정보 파기. 증빙에 남은 보호자 연락처도 지워요(일시·방법만 남김). 기존 회원은 이용 제한 없음
+      // 동의 거부·미확인: 회원 동의서의 보호자 정보 파기. 증빙에 남은 보호자 연락처도 지워요(일시·방법만 남김). 이용 제한은 계속
       Object.assign(ev, { memo });
       // 신규 가입: 동의 거부·미확인 → 가입 신청 취소, 아동·보호자 개인정보와 기록 파기 (증빙도 함께 파기, 개인정보 없는 취소 기록만 남김)
       if (isNew) { await cancelMinorSignup(env, id, c, 'rejected', admin.email); return adminMinorList(env, { cancelledId: id }); }
-      next = { ...c, gstatus: 'rejected', guardian: null, grejectAt: now };
+      // 기존 회원: 법정대리인의 명시적 거부 → 동의 확인 전까지 새 기록 작성·수정 제한 (자료는 유지, 조회·탈퇴 가능)
+      next = { ...c, gstatus: 'rejected', guardian: null, grejectAt: now, grefused: true };
       delete next.greject;
       proof.events = (proof.events || []).map((e) => ({ ...e, to: e.to ? '(파기)' : undefined, replyFrom: e.replyFrom ? '(파기)' : undefined, guardianName: e.guardianName ? '(파기)' : undefined }));
     } else if (b.action === 'delete') {
@@ -966,7 +977,7 @@ async function adminMinorList(env, extra) {
       guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, grejectAt: c.grejectAt || null,
       mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev,
       collectedAt: minorCollectedAt(c), deadline: isNew && c.gstatus === 'pending' ? minorDeadline(c) : null,
-      restricted: isNew && c.gstatus !== 'confirmed' };
+      grefused: !!c.grefused, restricted: c.gstatus !== 'confirmed' && (isNew || !!c.grefused || c.gstatus === 'rejected') };
   }).sort((a, b) => (b.greqAt || b.consentAt || 0) - (a.greqAt || a.consentAt || 0));
   const cancels = (await env.DB.prepare("SELECT data FROM docs WHERE col='minorcancel'").all()).results || [];
   const cnt = { expired: 0, rejected: 0, admin: 0 }; cancels.forEach((r) => { const k = JSON.parse(r.data).reason; if (k in cnt) cnt[k]++; });
@@ -1283,6 +1294,8 @@ export async function onRequest({ request: req, env, params }) {
     // 보호자 동의 확인 전 만 14세 미만: 읽기·동의·탈퇴·로그아웃만 가능
     if (m !== 'GET' && !['/consent', '/consent/guardian', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME, user)))
       return fail('보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
+    if (m === 'POST' && MINOR_NEW_PROCESSING.includes(path) && (await minorNeedsConsent(env, ME)))
+      return fail('만 14세 미만 회원은 보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
 
     if (path === '/me' && m === 'GET') return J({ user: { id: user.id, email: user.email }, me: ME, admin: await isAdmin(env, user), legacyMember: (await isLegacyMinor(env, null, user.created)) });
     if (path === '/push/key' && m === 'GET') return J({ key: (await vapidKeys(env)).pub });
@@ -1302,7 +1315,11 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/pay/prepare' && m === 'POST') return await pay().prepare(env, ME, user, await isAdmin(env, user), await body(req), billing());
     if (path === '/pay/complete' && m === 'POST') return await pay().complete(env, ME, await body(req));
     if (path === '/trial/start' && m === 'POST') return await billing().startTrial(env, ME, await body(req), await getDoc(env, 'profiles', ME));
-    if (path === '/billing/request' && m === 'POST') return await billing().requestPlan(env, ME, await body(req), await getDoc(env, 'profiles', ME));
+    if (path === '/billing/request' && m === 'POST') {
+      const bb = await body(req);
+      if (!bb.cancel && (await minorNeedsConsent(env, ME))) return fail('만 14세 미만 회원은 보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
+      return await billing().requestPlan(env, ME, bb, await getDoc(env, 'profiles', ME));
+    }
     if (path === '/academy' && m === 'GET') return await billing().overview(env, ME, new URL(req.url));
     if (path === '/academy/create' && m === 'POST') return await billing().create(env, ME, await body(req));
     if (path === '/academy/join' && m === 'POST') return await billing().join(env, ME, await body(req));

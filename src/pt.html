@@ -1043,10 +1043,10 @@ function ovViewer(o){
 const app=document.getElementById('app');
 const OV={bodyadd:ovBodyAdd,compare:ovCompare,viewer:ovViewer,sets:ovSets,pain:ovPain,detail:ovDetail,library:ovLibrary,custom:ovCustom,session:ovSession,addInbody:ovInbodyAdd,meal:ovMeal,alerts:ovAlerts,member:ovMember,pkg:ovPkg,addclass:ovAddClass,classact:ovClassAct,renew:ovRenew,feedback:ovFeedback};
 // 신규 가입(정책 시행 후 가입) 확인 대기·거부: 대기 화면. 기존 회원(정책 시행 전 가입): 지금처럼 이용, 보호자 확인 요청 안내만 표시.
-// 기존 회원은 보호자가 동의를 거부해도 이용 제한 없음 (서버도 같은 기준)
+// 기존 회원은 법정대리인이 명시적으로 거부한 경우에만 동의 확인 전까지 새 기록 작성·수정이 제한돼요 (조회·탈퇴는 가능, 서버도 같은 기준)
 function minorWait(){const c=Store.data.consents&&Store.data.consents[ME];return !!(c&&c.age14===false&&!c.retro&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
 function minorLimited(){const c=Store.data.consents&&Store.data.consents[ME];return !!(c&&c.age14===false&&c.gstatus!=='confirmed')&&!minorWait();}
-function minorRestricted(){return false;} // 기존 회원은 보호자가 거부해도 제한 없음 (대표 결정 2026-12-19)
+function minorRestricted(){const c=Store.data.consents&&Store.data.consents[ME];return minorLimited()&&(c.gstatus==='rejected'||!!c.grefused);}
 function minorBar(){if(!minorLimited())return '';const c=Store.data.consents[ME]||{},pend=c.gstatus==='pending',a=S.ag||{};
   return '<div class="card pad" style="margin:12px 16px;border:1.5px solid var(--ink)"><p style="font-weight:800;margin:0 0 6px">'+(pend?'보호자 동의를 확인하고 있어요':minorRestricted()?'보호자 동의 확인이 필요해요':'보호자 동의 확인을 부탁드려요')+'</p>'+
     '<p class="ds" style="font-size:13.5px;margin:0">'+(minorRestricted()?'보호자 동의가 확인되어야 새 기록을 쓰거나 바꿀 수 있어요. 지금까지의 기록 보기와 탈퇴는 그대로 할 수 있어요.':'만 14세 미만 회원은 보호자(법정대리인)의 동의 확인을 부탁드려요. 확인 전에도 지금처럼 이용할 수 있고, 기록은 그대로 유지돼요.')+'</p>'+

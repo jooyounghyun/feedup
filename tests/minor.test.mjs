@@ -115,7 +115,7 @@ ok((await call(admin, '/admin/minors', { action: 'reject', id: L3.me, memo: '미
 c = await getC(L3.me); const p3 = await proof(L3.me);
 ok(c.gstatus === 'rejected' && c.guardian === null && c.retro === true && !JSON.stringify(p3).includes('p3' + RUN), 'M7 guardian contact destroyed (consent + evidence)');
 ok(p3.events.some((e) => e.what === 'reject' && e.at) && p3.events.some((e) => e.what === 'mailsent' && e.sentAt), 'M7 evidence keeps times·actions');
-ok((await docCount(L3.me)) >= n3 - 0 && (await call(L3, '/state')).s === 200 && (await call(L3, '/code', { sport: 'golf' })).s === 200, 'M7 guardian refused → legacy data kept, no restriction');
+ok((await docCount(L3.me)) >= n3 - 0 && (await call(L3, '/state')).s === 200 && (await call(L3, '/code', { sport: 'golf' })).s === 403, 'M7 guardian refused (explicit) → data kept, read ok, write blocked');
 ok((await call(L3, '/consent/guardian', { gname: '보호자3', gemail: 'p3b' + RUN + '@minor.local' })).s === 200 && (await getC(L3.me)).gstatus === 'pending', 'M7 legacy can request again');
 ok((await call(L3, '/account/delete', { password: PW })).s === 200 && !(await proof(L3.me)) && (await docCount(L3.me)) === 0, 'M7 self-withdrawal removes account, data and evidence');
 /* M8. 재동의 구조 (약관 버전은 그대로): 이력 보존, 같은 보호자로 확인된 회원은 확인 유지 */
@@ -207,9 +207,7 @@ await scheduledReminders(E);
 ok(!!(await getC(G2.me)) && (await docCount(G2.me)) === g2n, 'M11 cron keeps re-consented legacy member');
 // (d) 기존 회원 관리자 "거부": 가입 취소 아님, 기록 유지, 새 기록만 제한
 ok((await call(admin, '/admin/minors', { action: 'reject', id: G1.me, memo: '보호자 거부' })).s === 200 && !!(await getC(G1.me)) && (await docCount(G1.me)) >= g1n - 1, 'M11 legacy reject → not cancelled, data kept');
-ok((await call(G1, '/code', { sport: 'golf' })).s === 200 && (await call(G1, '/state')).s === 200 && !(await getC(G1.me)).guardian, 'M11 legacy reject → guardian info destroyed, no restriction');
-A = await call(admin, '/admin/minors');
-ok(row(G1.me).restricted === false && row(G1.me).status === 'rejected', 'M11 admin: rejected legacy not restricted');
+ok((await call(G1, '/code', { sport: 'golf' })).s === 403 && (await call(G1, '/state')).s === 200, 'M11 legacy reject → write limited, read ok');
 // (e) 시행 후 가입 = 신규: 5일 지나면 취소 (가입 시각 기준)
 const G3 = { ip: '10.73.0.3' };
 await call(G3, '/auth/signup', { email: 'g3' + RUN + '@minor.local', password: PW, name: 'G3', space: 'academy', agree: { ...U14, gemail: 'g3' + ge } });
@@ -227,6 +225,57 @@ await scheduledReminders(E);
 ok(!!(await getC(G4.me)), 'M11 unknown signup time → not auto-deleted');
 // (g) 기존 회원 전원 확인: 이번 실행 내내 기존 회원 중 자동 삭제된 사람 없음
 for (const L of [L1, L2, G1, G2]) ok((await q('SELECT 1 FROM users WHERE id=?', L.me.slice(2))).length === 1, 'M11 legacy account still exists ' + L.me);
+
+/* M12. 최종 보완 지시 (2026-12-19): 기존 회원 명시적 거부 → 동의 확인 전까지 작성·수정 제한, 조회·탈퇴 유지, 확인 시 재개.
+   확인 기록 없는 기존 회원은 기존 이용 유지 + 동의가 필요한 새 처리(유료 신청·결제·무료 체험)만 제한. 자동 삭제 대상 0 */
+const NEWP = '만 14세 미만 회원은 보호자 동의가 확인된 뒤';
+// (a) 거부된 기존 회원 G1: 새 기록·기존 기록 수정 모두 막힘, 조회 가능
+const g1rec = G1.me + '__2026-12-05';
+ok((await call(G1, '/docs', { op: 'set', col: 'logs', id: G1.me + '__2026-12-06', data: { date: '2026-12-06' } })).s === 403, 'M12 refused legacy: new record blocked');
+ok((await call(G1, '/docs', { op: 'set', col: 'logs', id: g1rec, data: { date: '2026-12-05', memo: '수정' } })).s === 403, 'M12 refused legacy: edit existing record blocked');
+const g1st = await call(G1, '/state');
+ok(g1st.s === 200 && JSON.stringify(g1st.j).includes(g1rec), 'M12 refused legacy: existing records viewable');
+ok((await getC(G1.me)).grefused === true, 'M12 refusal recorded (grefused)');
+// (b) 보호자 정보를 다시 내거나 다시 동의해도 제한 유지 (우회 차단)
+ok((await call(G1, '/consent/guardian', { gname: '다른보호자', gemail: 'g1b' + ge })).s === 200 && (await getC(G1.me)).gstatus === 'pending', 'M12 refused legacy may request again');
+ok((await call(G1, '/code', { sport: 'golf' })).s === 403 && (await getC(G1.me)).grefused === true, 'M12 re-request does not lift the restriction');
+ok((await call(G1, '/consent', { agree: { ...U14, gemail: 'g1c' + ge } })).s === 200 && (await getC(G1.me)).grefused === true && (await call(G1, '/code', { sport: 'golf' })).s === 403, 'M12 re-consent does not lift the restriction');
+A = await call(admin, '/admin/minors');
+ok(row(G1.me).restricted === true && row(G1.me).grefused === true && row(G1.me).kind === 'legacy' && row(G1.me).deadline === null, 'M12 admin: refused legacy restricted, no deadline');
+// (c) 관리자 동의 확인 → 정상 이용 재개
+ok((await call(admin, '/admin/minors', { action: 'confirm', id: G1.me, method: 'email', replyAt: kst(), replyFrom: 'g1c' + ge, ref: 'inbox' })).s === 200, 'M12 admin confirms guardian');
+c = await getC(G1.me);
+ok(c.gstatus === 'confirmed' && !c.grefused && (await call(G1, '/docs', { op: 'set', col: 'logs', id: g1rec, data: { date: '2026-12-05', memo: '수정' } })).s === 200, 'M12 confirmed → normal use resumes (edit ok)');
+// (d) 확인 기록 없는 기존 회원 G2(소급 대기): 기존 기능은 그대로, 동의가 필요한 새 처리만 막힘
+ok((await call(G2, '/docs', { op: 'set', col: 'logs', id: G2.me + '__2026-12-07', data: { date: '2026-12-07' } })).s === 200, 'M12 unconfirmed legacy: records still writable');
+const t2 = await call(G2, '/trial/start', { agree: true });
+ok(t2.s === 403 && (t2.j.error || '').includes(NEWP), 'M12 unconfirmed legacy: trial start needs guardian consent');
+const b2 = await call(G2, '/billing/request', { plan: 'c20m' });
+ok(b2.s === 403 && (b2.j.error || '').includes(NEWP), 'M12 unconfirmed legacy: plan request needs guardian consent');
+const b2c = await call(G2, '/billing/request', { plan: 'c20m', cancel: true });
+ok(!(b2c.j.error || '').includes(NEWP), 'M12 plan request cancel not blocked');
+const p2 = await call(G2, '/pay/prepare', { plan: 'c20m' });
+ok(p2.s === 403 && (p2.j.error || '').includes(NEWP), 'M12 unconfirmed legacy: payment needs guardian consent');
+// 확인된 만 14세 미만은 이 제한 없음
+const t1 = await call(G1, '/trial/start', { agree: true });
+ok(!(t1.j.error || '').includes(NEWP), 'M12 confirmed minor: no guardian gate on trial');
+// (e) 거부된 기존 회원도 탈퇴 가능
+const G5 = await user('G5'); await setCreated(G5.me, P0.startAt - 10 * 864e5);
+await env.DB.prepare("DELETE FROM docs WHERE col='consents' AND id=?").bind(G5.me).run();
+await call(G5, '/consent', { agree: { ...U14, gemail: 'g5' + ge } });
+await call(admin, '/admin/minors', { action: 'reject', id: G5.me, memo: '보호자 거부' });
+ok((await call(G5, '/code', { sport: 'golf' })).s === 403, 'M12 G5 refused → restricted');
+ok((await call(G5, '/account/delete', { password: PW })).s === 200 && (await q('SELECT 1 FROM users WHERE id=?', G5.me.slice(2))).length === 0, 'M12 refused legacy can withdraw');
+// (f) 운영 배포 전 검증 흉내: 기존 회원만 있는 상태에서 예약 작업을 여러 번 돌려도 삭제 0건
+const legacyIds = [L1, L2, G1, G2].map((x) => x.me);
+const snap = async () => ({ users: (await q("SELECT COUNT(*) AS n FROM users WHERE ('u_'||id) IN (" + legacyIds.map(() => '?').join(',') + ')', ...legacyIds))[0].n,
+  docs: (await q('SELECT COUNT(*) AS n FROM docs WHERE owner IN (' + legacyIds.map(() => '?').join(',') + ') OR player IN (' + legacyIds.map(() => '?').join(',') + ')', ...legacyIds, ...legacyIds))[0].n,
+  cancels: (await q("SELECT COUNT(*) AS n FROM docs WHERE col='minorcancel'"))[0].n });
+for (const L of legacyIds) { const cc = await getC(L); await setC(L, { ...cc, collectedAt: Date.now() - 365 * 864e5, at: Date.now() - 365 * 864e5, greqAt: Date.now() - 365 * 864e5 }); }
+const s0 = await snap();
+for (let i = 0; i < 3; i++) await scheduledReminders(E);
+const s1 = await snap();
+ok(s0.users === 4 && s1.users === 4 && s1.docs === s0.docs && s1.cancels === s0.cancels, 'M12 legacy snapshot: 3 scheduled runs → 0 deletions (users ' + s1.users + ', docs ' + s0.docs + '→' + s1.docs + ')');
 
 console.log(`\n보호자 동의 테스트 결과: 통과 ${pass} / 실패 ${failN}`);
 await dispose();

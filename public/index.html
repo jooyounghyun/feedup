@@ -880,12 +880,12 @@ function agBlock(){
 }
 // 만 14세 미만: 보호자 동의 확인 전에는 대기 화면 (서버도 쓰기를 막아요)
 // 신규 가입(정책 시행 후 가입) 확인 대기·거부: 대기 화면. 기존 회원(정책 시행 전 가입): 지금처럼 이용, 보호자 확인 요청 안내만 표시.
-// 기존 회원은 보호자가 동의를 거부해도 이용 제한 없음 (서버도 같은 기준)
+// 기존 회원은 법정대리인이 명시적으로 거부한 경우에만 동의 확인 전까지 새 기록 작성·수정이 제한돼요 (조회·탈퇴는 가능, 서버도 같은 기준)
 // 다시 동의하는 기존 회원(정책 시행 전 가입·소급 확인): 5일 기한·가입 취소 안내 대신 기존 회원 안내
 function minorPrevLegacy(){const c=USER&&Store.data&&Store.data.consents&&Store.data.consents[ME];return !!(S.legacy||(c&&(c.retro||(c.age14===false&&!c.gstatus))));}
 function minorWait(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&!c.retro&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
 function minorLimited(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&c.gstatus!=='confirmed')&&!minorWait();}
-function minorRestricted(){return false;} // 기존 회원은 보호자가 거부해도 제한 없음 (대표 결정 2026-12-19)
+function minorRestricted(){const c=Store.data.consents[ME];return minorLimited()&&(c.gstatus==='rejected'||!!c.grefused);}
 function minorBar(){if(!minorLimited())return '';const c=Store.data.consents[ME]||{},pend=c.gstatus==='pending',a=S.ag||{},ist='width:100%;height:46px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--card);margin-top:8px';
   return '<div class="card" style="border:1.5px solid var(--ink);margin-bottom:12px"><p style="font-weight:800;margin:0 0 6px">'+(pend?'보호자 동의를 확인하고 있어요':minorRestricted()?'보호자 동의 확인이 필요해요':'보호자 동의 확인을 부탁드려요')+'</p>'+
     '<p class="muted" style="font-size:13.5px;line-height:1.6;margin:0">'+(minorRestricted()?'보호자 동의가 확인되어야 새 기록을 쓰거나 바꿀 수 있어요. 지금까지의 기록 보기와 탈퇴는 그대로 할 수 있어요.':'만 14세 미만 회원은 보호자(법정대리인)의 동의 확인을 부탁드려요. 확인 전에도 지금처럼 이용할 수 있고, 기록은 그대로 유지돼요.')+'</p>'+
