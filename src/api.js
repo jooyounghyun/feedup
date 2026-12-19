@@ -120,11 +120,11 @@ const GUARDIAN_EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\
 // 이런 회원은 새 기록 작성 등 개인정보 처리가 따르는 쓰기를 막고, 기존 기록 조회(GET)·탈퇴·보호자 동의 요청만 허용해요.
 // 기존 회원의 자료는 자동으로 지우지 않아요 (2026-12-18 대표 지시)
 // 2026-12-19 대표 결정: 정책 시행 전에 가입한 기존 회원은 이번 정책으로 이용 권한을 바꾸지 않아요 (확인 대상으로 따로 관리).
-// 기존 회원은 보호자가 동의를 거부한 경우(관리자가 개별 기록)에만 제한돼요
+// 보호자가 동의를 거부해도 기존 회원은 제한하지 않아요 (대표 결정 2026-12-19, 보호자 정보만 파기)
 async function minorBlocked(env, ME, user) {
   const c = await getDoc(env, 'consents', ME);
   if (!(c && c.age14 === false && c.gstatus !== 'confirmed')) return false;
-  if (await isLegacyMinor(env, c, user && user.created)) return c.gstatus === 'rejected';
+  if (await isLegacyMinor(env, c, user && user.created)) return false;
   return true;
 }
 // 동의 이력: 동의서를 덮어쓸 때 이전 동의의 요지(버전·일시·나이 구분·보호자 확인 상태)를 남겨요. 보호자 연락처는 남기지 않아요
@@ -927,7 +927,7 @@ async function adminMinors(env, admin, b) {
       delete next.greject; delete next.grejectAt;
     } else if (b.action === 'reject') {
       if (c.gstatus === 'confirmed') return fail('확인된 회원은 거부로 바꿀 수 없어요.');
-      // 동의 거부·미확인: 회원 동의서의 보호자 정보 파기. 증빙에 남은 보호자 연락처도 지워요(일시·방법만 남김). 이용 제한은 계속
+      // 동의 거부·미확인: 회원 동의서의 보호자 정보 파기. 증빙에 남은 보호자 연락처도 지워요(일시·방법만 남김). 기존 회원은 이용 제한 없음
       Object.assign(ev, { memo });
       // 신규 가입: 동의 거부·미확인 → 가입 신청 취소, 아동·보호자 개인정보와 기록 파기 (증빙도 함께 파기, 개인정보 없는 취소 기록만 남김)
       if (isNew) { await cancelMinorSignup(env, id, c, 'rejected', admin.email); return adminMinorList(env, { cancelledId: id }); }
@@ -966,7 +966,7 @@ async function adminMinorList(env, extra) {
       guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, grejectAt: c.grejectAt || null,
       mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev,
       collectedAt: minorCollectedAt(c), deadline: isNew && c.gstatus === 'pending' ? minorDeadline(c) : null,
-      restricted: c.gstatus !== 'confirmed' && (isNew || c.gstatus === 'rejected') };
+      restricted: isNew && c.gstatus !== 'confirmed' };
   }).sort((a, b) => (b.greqAt || b.consentAt || 0) - (a.greqAt || a.consentAt || 0));
   const cancels = (await env.DB.prepare("SELECT data FROM docs WHERE col='minorcancel'").all()).results || [];
   const cnt = { expired: 0, rejected: 0, admin: 0 }; cancels.forEach((r) => { const k = JSON.parse(r.data).reason; if (k in cnt) cnt[k]++; });

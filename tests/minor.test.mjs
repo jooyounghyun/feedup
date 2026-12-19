@@ -115,7 +115,7 @@ ok((await call(admin, '/admin/minors', { action: 'reject', id: L3.me, memo: '미
 c = await getC(L3.me); const p3 = await proof(L3.me);
 ok(c.gstatus === 'rejected' && c.guardian === null && c.retro === true && !JSON.stringify(p3).includes('p3' + RUN), 'M7 guardian contact destroyed (consent + evidence)');
 ok(p3.events.some((e) => e.what === 'reject' && e.at) && p3.events.some((e) => e.what === 'mailsent' && e.sentAt), 'M7 evidence keeps times·actions');
-ok((await docCount(L3.me)) >= n3 - 0 && (await call(L3, '/state')).s === 200 && (await call(L3, '/code', { sport: 'golf' })).s === 403, 'M7 guardian refused → data kept, read ok, write blocked');
+ok((await docCount(L3.me)) >= n3 - 0 && (await call(L3, '/state')).s === 200 && (await call(L3, '/code', { sport: 'golf' })).s === 200, 'M7 guardian refused → legacy data kept, no restriction');
 ok((await call(L3, '/consent/guardian', { gname: '보호자3', gemail: 'p3b' + RUN + '@minor.local' })).s === 200 && (await getC(L3.me)).gstatus === 'pending', 'M7 legacy can request again');
 ok((await call(L3, '/account/delete', { password: PW })).s === 200 && !(await proof(L3.me)) && (await docCount(L3.me)) === 0, 'M7 self-withdrawal removes account, data and evidence');
 /* M8. 재동의 구조 (약관 버전은 그대로): 이력 보존, 같은 보호자로 확인된 회원은 확인 유지 */
@@ -207,7 +207,9 @@ await scheduledReminders(E);
 ok(!!(await getC(G2.me)) && (await docCount(G2.me)) === g2n, 'M11 cron keeps re-consented legacy member');
 // (d) 기존 회원 관리자 "거부": 가입 취소 아님, 기록 유지, 새 기록만 제한
 ok((await call(admin, '/admin/minors', { action: 'reject', id: G1.me, memo: '보호자 거부' })).s === 200 && !!(await getC(G1.me)) && (await docCount(G1.me)) >= g1n - 1, 'M11 legacy reject → not cancelled, data kept');
-ok((await call(G1, '/code', { sport: 'golf' })).s === 403 && (await call(G1, '/state')).s === 200, 'M11 legacy reject → write limited, read ok');
+ok((await call(G1, '/code', { sport: 'golf' })).s === 200 && (await call(G1, '/state')).s === 200 && !(await getC(G1.me)).guardian, 'M11 legacy reject → guardian info destroyed, no restriction');
+A = await call(admin, '/admin/minors');
+ok(row(G1.me).restricted === false && row(G1.me).status === 'rejected', 'M11 admin: rejected legacy not restricted');
 // (e) 시행 후 가입 = 신규: 5일 지나면 취소 (가입 시각 기준)
 const G3 = { ip: '10.73.0.3' };
 await call(G3, '/auth/signup', { email: 'g3' + RUN + '@minor.local', password: PW, name: 'G3', space: 'academy', agree: { ...U14, gemail: 'g3' + ge } });
