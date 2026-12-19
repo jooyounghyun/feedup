@@ -140,6 +140,14 @@ const GP = [await user('GP1'), await user('GP2')], PM = [await user('PM1', 'pt')
 await joinTo(GP[0], gtcode); await joinTo(GP[1], gtcode); await joinTo(PM[0], pcode); await joinTo(PM[1], pcode);
 ok((await approve(GT, GP[0])).s === 200 && (await approve(GT, PM[0])).s === 200 && (await approve(GT, PM[1])).s === 200, 'P9 enforce OFF: golf+PT coach approves 1 golf + 2 PT (no limit before enforce)');
 ok((await call(GT, '/state')).j.billing.used === 3, 'P9 plan usage counts golf players + PT members together');
+// 같은 회원이 골프·PT 둘 다 연결돼도 한 번만 셈 (대표 승인 2026-12-19)
+{ const DU = await user('Dual'); ok((await call(A, '/admin/sports', { id: DU.me, sports: ['golf', 'pt'] })).s === 200, 'P9 member with golf+PT');
+  await joinTo(DU, gtcode); await joinTo(DU, pcode);
+  const ls = (await env.DB.prepare("SELECT id FROM docs WHERE col='links' AND coach=? AND player=?").bind(GT.me, DU.me).all()).results.map((r) => r.id);
+  ok(ls.length === 2 && ls.some((x) => x.endsWith('__pt')) && ls.some((x) => !x.endsWith('__pt')), 'P9 dual member has golf and PT link');
+  for (const x of ls) ok((await call(GT, '/docs', { op: 'set', col: 'links', id: x, data: { status: 'active' } })).s === 200, 'P9 approve dual member ' + (x.endsWith('__pt') ? '(PT)' : '(golf)'));
+  ok((await env.DB.prepare("SELECT COUNT(*) AS n FROM docs WHERE col='links' AND coach=? AND player=? AND json_extract(data,'$.status')='active'").bind(GT.me, DU.me).first()).n === 2, 'P9 both links active');
+  ok((await call(GT, '/state')).j.billing.used === 4, 'P9 same member in golf and PT counted once'); }
 
 /* P10. 유료 운영 켬: PT 에도 골프와 같은 인원·기록 규칙 */
 ok((await call(A, '/admin/billing/enforce', { on: true })).s === 200, 'P10 enforce ON');
