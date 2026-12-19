@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<script src="/i18n.js?v=5"></script>
+<script src="/i18n.js?v=6"></script>
 <script src="/pay.js?v=2"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FeedUp Golf</title>
@@ -866,7 +866,8 @@ function pwMatchStyle(){const D=S.drafts;return !D.pw2?'display:none':D.pw===D.p
 // 가입 화면: 무료 체험이 켜져 있을 때만 조건을 보여요 (로그인 전 공개 정보 /trial/info)
 function trialSignupNote(){
   if(S.trialInfo===undefined){S.trialInfo=null;fetch('/api/trial/info').then(r=>r.ok?r.json():null).then(j=>{S.trialInfo=j||false;requestRender();}).catch(()=>{S.trialInfo=false;});return '';}
-  const t=S.trialInfo;if(!t||!t.enabled||S.drafts.sport==='pt')return '';
+  const t=S.trialInfo;if(!t||!t.enabled)return '';
+  if(S.drafts.sport==='pt')return '<p class="hint" style="margin-top:14px">PT 트레이너는 가입 후 <b>'+t.days+'일 무료 체험</b>을 시작할 수 있어요 (내 정보 → 요금제). 체험 시작일부터 '+t.days+'일 · 회원 '+t.players+'명 · 카드 등록 없음 · 자동 결제·자동 유료 전환 없음 · 처음 한 번만. PT 회원은 무료예요.</p>';
   return '<p class="hint" style="margin-top:14px">코치·아카데미는 가입 후 <b>'+t.days+'일 무료 체험</b>을 시작할 수 있어요 (내 정보 → 요금제). 체험 시작일부터 '+t.days+'일 · 선수 '+t.players+'명 · 카드 등록 없음 · 자동 결제·자동 유료 전환 없음 · 처음 한 번만. 선수와 보호자는 무료예요.</p>';
 }
 function authReady(){const su=S.authMode==='signup',D=S.drafts;return !!((D.email||'').trim()&&(D.pw||'').length>=(su?8:1)&&(!su||(D.pw===D.pw2&&D.sport&&(D.sport==='pt'||D.space)&&(D.name||'').trim()&&agOk())));}
@@ -1259,9 +1260,9 @@ function vReport(){
   h+=C.fbs.length?C.fbs.map(f=>'<div class="fb" style="margin-top:8px"><div class="who2">'+md(f.date)+' '+f.type+', '+esc(f.coachId===ME?'내 피드백':cName(f.coachId)+'')+'</div><p>'+esc(f.text)+'</p></div>').join(''):'<div class="empty">이 기간의 피드백이 없어요.</div>';
   const rid=ME+'__'+p+'__'+(SOLO()?'S':'')+R.key,saved=Store.data.reports[rid],live=S.ai.key===rid;
   const text=live&&(S.ai.busy||S.ai.text)?S.ai.text:(saved?saved.text:'');
-  h+='<div class="ai"><h3>'+I.spark+'AI 코칭 정리'+(AI_LIVE?'':' <span class="demo">데모</span>')+'<span class="demo">프리미엄</span></h3><div class="meta">'+(!AI_LIVE&&!text?'지금은 기록을 바탕으로 한 데모 정리예요. 정식 오픈 때 AI 분석으로 바뀌어요.':saved&&!live?'정리한 날 '+md(ds(new Date(saved.createdAt))):(coach?'내 피드백과 배정 항목 중심으로 정리해요':parent?'자녀의 기록과 코치 피드백을 쉽게 정리해요':'모든 코치의 피드백과 기록을 합쳐 정리해요'))+'</div>';
+  h+='<div class="ai"><h3>'+I.spark+(AI_LIVE?'AI 코칭 정리':'코칭 정리 <span class="demo">데모</span>')+'<span class="demo">프리미엄</span></h3><div class="meta">'+(!AI_LIVE&&!text?'지금은 AI를 쓰지 않아요. 이 기기에서 기록을 정해진 규칙으로 묶어 만든 데모 정리이고, 외부로 보내지 않아요.':saved&&!live?'정리한 날 '+md(ds(new Date(saved.createdAt))):(coach?'내 피드백과 배정 항목 중심으로 정리해요':parent?'자녀의 기록과 코치 피드백을 쉽게 정리해요':'모든 코치의 피드백과 기록을 합쳐 정리해요'))+'</div>';
   if(text||(S.ai.busy&&live))h+='<div class="out" id="aiout">'+(text?esc(text):'분석하는 중…')+'</div>';
-  if(AI)h+='<button class="btn" data-act="ai"'+(S.ai.busy?' disabled':'')+'>'+(S.ai.busy&&live?'정리하는 중…':(text?'다시 정리하기':'AI로 정리하기'))+'</button>';
+  if(AI)h+='<button class="btn" data-act="ai"'+(S.ai.busy?' disabled':'')+'>'+(S.ai.busy&&live?'정리하는 중…':(text?'다시 정리하기':(AI_LIVE?'AI로 정리하기':'정리하기')))+'</button>';
   return h+'</div>';
 }
 const MISS_TIP={

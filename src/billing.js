@@ -223,6 +223,12 @@ export function makeBilling(h) {
     }
     return out;
   }
+  // 코치의 모든 종목 연결 (골프 선수 + PT 회원). 이용권 인원은 종목을 합쳐 사람 기준으로 세요 (대표 결정 2026-12-19: PT 도 골프와 같은 인원 제한)
+  async function allLinksOf(env, coaches) {
+    return (await rowsIn(env, 'links', 'coach', coaches)).map((r) => ({ id: r.id, ...parse(r) }));
+  }
+  // 코치 기능을 켠 회원 (골프 코치 또는 PT 트레이너)
+  const coachOf = (prof) => !!(prof && (prof.coach || (prof.coaches && Object.values(prof.coaches).some(Boolean))));
   // 이용 범위: 아카데미 소속 프로면 아카데미 구독, 아니면 개인 코치 구독
   async function entitlement(env, coachId) {
     const am = await memberOf(env, coachId);
@@ -232,11 +238,12 @@ export function makeBilling(h) {
     }
     return { scope: 'coach', sub: await subFor(env, 'c_' + coachId), subject: 'c_' + coachId, owner: !!(am && am.owner), academyId: am ? am.id : null, academyName: am ? am.academy.name : null, pendingAcademy: !!(am && !am.active) };
   }
-  // 인원 계산에 들어가는 선수 (아카데미는 전체 프로 합산, 같은 선수는 한 번만)
-  async function scopePlayers(env, ent, coachId) {
+  // 인원 계산에 들어가는 선수·회원 (아카데미는 전체 프로 합산, 골프·PT 합산, 같은 사람은 한 번만)
+  // 요금제 인원: 골프 선수와 PT 회원을 합쳐 같은 사람은 한 번 (대표 결정 2026-12-19). golfOnly 는 유료 운영 전 예전 셈법(골프만)
+  async function scopePlayers(env, ent, coachId, golfOnly) {
     const coaches = ent.scope === 'academy' ? await prosOf(env, ent.academyId) : [coachId];
     const set = new Set();
-    (await golfLinksOf(env, coaches)).forEach((l) => { if (l.status === 'active') set.add(l.playerId); });
+    (await (golfOnly ? golfLinksOf : allLinksOf)(env, coaches)).forEach((l) => { if (l.status === 'active') set.add(l.playerId); });
     return set;
   }
   // 새 선수 승인 전 검사. 문제가 없으면 null
@@ -252,7 +259,8 @@ export function makeBilling(h) {
       if (on) return ent.scope === 'academy' ? '아카데미 요금제 이용 기간이 아니에요. 아카데미 대표에게 문의해 주세요.' : '요금제 이용 기간이 아니에요. 내 정보 → 요금제에서 신청해 주세요.';
       return null; // 유료 운영 전: 기존과 똑같이 제한 없음
     }
-    const set = await scopePlayers(env, ent, coachId);
+    // 유료 운영 전에는 예전과 같이 골프 선수만 셉니다 (PT 회원을 합쳐 세면서 기존 권한이 줄지 않게)
+    const set = await scopePlayers(env, ent, coachId, !on);
     if (set.has(playerId)) return null;
     if (set.size >= ent.sub.limit) return ent.sub.state === 'trial' ? '무료 체험 선수 인원(' + ent.sub.limit + '명)이 다 찼어요. 요금제를 이용하면 더 등록할 수 있어요.' : (ent.scope === 'academy' ? '아카데미' : '요금제') + ' 선수 인원(' + ent.sub.limit + '명)이 다 찼어요. 더 큰 요금제로 바꾸거나 연결을 정리해 주세요.';
     return null;
@@ -282,20 +290,30 @@ export function makeBilling(h) {
       .bind(col, id, meta.owner || null, meta.player || null, meta.coach || null, JSON.stringify(data), Date.now()).run();
     return (r.meta && r.meta.changes) || 0;
   }
-  // 선수 연결 승인: 중복 등록·정원을 한 문장으로 확인하며 저장. 실패하면 이유 문구, 성공하면 null
-  async function approveLink(env, coachId, linkId, cur) {
-    const pre = (await academyDup(env, coachId, cur.playerId)) || (await canAddPlayer(env, coachId, cur.playerId));
+  // 선수·회원 연결 승인: 중복 등록·정원을 한 문장으로 확인하며 저장. 실패하면 이유 문구, 성공하면 null
+  // 골프·PT 모두 같은 정원 규칙. 아카데미 중복 등록 검사는 골프만 (아카데미는 골프 기능)
+  async function approveLink(env, coachId, linkId, cur, sport) {
+    const golf = (sport || 'golf') === 'golf';
+    const on = await billingOn(env);
+    // 유료 운영 전 PT 승인: 예전과 같이 인원 제한 없이 바로 승인 (기존 권한 유지)
+    if (!golf && !on) {
+      const n = await guardedUpdate(env, 'links', linkId, { ...cur, status: 'active', approvedAt: Date.now() }, { coach: cur.coachId, player: cur.playerId }, `json_extract(data,'$.status')<>'active'`, []);
+      return n || ((await getDoc(env, 'links', linkId)) || {}).status === 'active' ? null : '연결 정보가 바뀌었어요. 새로고침 후 다시 시도해 주세요.';
+    }
+    const dupOf = async () => (golf ? await academyDup(env, coachId, cur.playerId) : null);
+    const pre = (await dupOf()) || (await canAddPlayer(env, coachId, cur.playerId));
     if (pre) return pre;
     const ent = await entitlement(env, coachId);
     const conds = [`json_extract(data,'$.status')<>'active'`], binds = [];
-    if (ent.scope === 'academy') {
+    if (golf && ent.scope === 'academy') {
       // 같은 아카데미의 다른 프로에게 이미 활성 연결된 선수면 안 돼요
       conds.push(`NOT EXISTS (SELECT 1 FROM docs l WHERE l.col='links' AND l.player=? AND l.coach<>? AND l.coach IN (${ACTIVE_PROS}) AND ${ACTIVE('l')} AND ${GOLF('l')})`);
       binds.push(cur.playerId, coachId, ent.academyId);
     }
     if (ent.sub.ok && (ent.sub.state !== 'trial' || (await billingOn(env)))) {
       const scope = ent.scope === 'academy' ? `l.coach IN (${ACTIVE_PROS})` : 'l.coach=?';
-      conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND ${scope} AND ${ACTIVE('l')} AND ${GOLF('l')} AND l.player<>?) < ?`);
+      // 유료 운영 중: 골프 선수 + PT 회원 합산(같은 사람 한 번). 운영 전: 예전과 같이 골프 선수만
+      conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND ${scope} AND ${ACTIVE('l')}${on ? '' : ` AND ${GOLF('l')}`} AND l.player<>?) < ?`);
       binds.push(ent.scope === 'academy' ? ent.academyId : coachId, cur.playerId, ent.sub.limit);
     }
     const next = { ...cur, status: 'active', approvedAt: Date.now() };
@@ -303,7 +321,7 @@ export function makeBilling(h) {
     if (n) return null;
     const now = await getDoc(env, 'links', linkId);
     if (now && now.status === 'active') return null; // 다른 요청이 먼저 승인함
-    return (await academyDup(env, coachId, cur.playerId)) || (await canAddPlayer(env, coachId, cur.playerId)) || '동시에 들어온 다른 요청 때문에 승인하지 못했어요. 새로고침 후 다시 시도해 주세요.';
+    return (await dupOf()) || (await canAddPlayer(env, coachId, cur.playerId)) || '동시에 들어온 다른 요청 때문에 승인하지 못했어요. 새로고침 후 다시 시도해 주세요.';
   }
   const PAY_MSG = '요금제 이용 기간이 끝나서 새 기록을 쓸 수 없어요. 지난 기록은 계속 볼 수 있어요. (내 정보 → 요금제)';
   // 같은 아카데미의 다른 프로에게 이미 등록·요청된 선수인지
@@ -319,7 +337,7 @@ export function makeBilling(h) {
   /* ----- 코치 화면용 요금제 정보 (state 에 같이 보내요) ----- */
   async function billingState(env, ME, prof) {
     const am = await memberOf(env, ME);
-    const isCoach = !!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)));
+    const isCoach = coachOf(prof);
     if (!isCoach && !am) return null;
     const ent = await entitlement(env, ME);
     const used = (await scopePlayers(env, ent, ME)).size;
@@ -334,7 +352,7 @@ export function makeBilling(h) {
   async function trialCheck(env, ME, prof, cfg) {
     cfg = cfg || (await getTrialCfg(env));
     const am = await memberOf(env, ME);
-    const isCoach = !!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)));
+    const isCoach = coachOf(prof);
     let kind = null, subject = null;
     if (am && am.owner) { kind = 'academy'; subject = 'a_' + am.id; }
     else if (am && am.pro) return { ok: false, why: 'pro', msg: '아카데미 소속 프로는 아카데미 대표가 체험을 시작해요.' };
@@ -404,7 +422,7 @@ export function makeBilling(h) {
       return { subject: 'a_' + am.id };
     }
     if (am && am.pro) return { err: fail('아카데미 소속 프로는 아카데미 요금제로 이용해요. 대표에게 문의해 주세요.', 409) };
-    if (!(prof && (prof.coach || (prof.coaches && prof.coaches.golf)))) return { err: fail('코치 기능을 먼저 켜 주세요.', 403) };
+    if (!coachOf(prof)) return { err: fail('코치 기능을 먼저 켜 주세요.', 403) };
     return { subject: 'c_' + ME };
   }
   async function requestPlan(env, ME, b, prof) {
@@ -505,14 +523,14 @@ export function makeBilling(h) {
       if (sub.ok) {
         const pros = await prosOf(env, id, am.academy);
         const set = new Set();
-        (await golfLinksOf(env, [...pros, target])).forEach((l) => { if (l.status === 'active') set.add(l.playerId); });
+        (await (on ? allLinksOf : golfLinksOf)(env, [...pros, target])).forEach((l) => { if (l.status === 'active') set.add(l.playerId); });
         if (set.size > sub.limit) return fail('이 프로의 선수까지 더하면 아카데미 인원(' + sub.limit + '명)을 넘어요. 요금제를 바꾸거나 선수 연결을 정리해 주세요.', 409);
       }
       // 최종 판정: 대표 포함 4명, 구독 중이면 선수 합계까지 한 문장으로 확인하며 저장 (동시 승인 보호)
       const conds = [`json_extract(data,'$.status')<>'active'`, `json_extract(data,'$.academyId')=?`, `(SELECT COUNT(*) FROM docs m WHERE m.col='amember' AND m.coach=? AND json_extract(m.data,'$.status')='active') < ?`];
       const binds = [id, id, maxPros];
       if (sub.ok) {
-        conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND (l.coach IN (${ACTIVE_PROS}) OR l.coach=?) AND ${ACTIVE('l')} AND ${GOLF('l')}) <= ?`);
+        conds.push(`(SELECT COUNT(DISTINCT l.player) FROM docs l WHERE l.col='links' AND (l.coach IN (${ACTIVE_PROS}) OR l.coach=?) AND ${ACTIVE('l')}${on ? '' : ` AND ${GOLF('l')}`}) <= ?`);
         binds.push(id, target, sub.limit);
       }
       const n = await guardedUpdate(env, 'amember', target, { ...m, status: 'active', approvedAt: Date.now() }, { owner: target, coach: id }, conds.join(' AND '), binds);
@@ -866,9 +884,15 @@ export function makeBilling(h) {
     const month = /^\d{4}-\d{2}$/.test(qm || '') ? qm : today.slice(0, 7), year = month.slice(0, 4);
     const inM = (t) => t != null && kstDay(t).slice(0, 7) === month, inY = (t) => t != null && kstDay(t).slice(0, 4) === year;
     const users = await all('SELECT id,created FROM users');
+    // 종목 구분: 회원의 주 종목(가입한 앱, 프로필 field) 기준. 골프·PT를 같이 쓰면 주 종목 하나로만 셉니다 (합계 = 골프 + PT)
+    const sportOf = {};
+    (await all("SELECT id,data FROM docs WHERE col='profiles'")).forEach((r) => { const f = (parse(r) || {}).field; sportOf[r.id] = ((typeof f === 'string' ? f : f && f.id) || 'golf') === 'pt' ? 'pt' : 'golf'; });
+    const userSport = (uid) => sportOf[uid] || 'golf';
+    // 체험·결제 대상(c_<회원> 개인 코치, a_<아카데미> 아카데미=골프)의 종목
+    const subjSport = (subj) => (String(subj || '').startsWith('c_') ? userSport(String(subj).slice(2)) : 'golf');
     const pays = (await all("SELECT data FROM docs WHERE col='payments'")).map(parse).filter((p) => !p.test);
     const net = (p) => (+p.amount || 0) - (p.cancelled ? (p.cancelledAmount != null ? +p.cancelledAmount || 0 : +p.amount || 0) : 0);
-    const rev = (f) => pays.filter((p) => f(String(p.date || ''))).reduce((a, p) => a + net(p), 0);
+    const rev = (f, sp) => pays.filter((p) => f(String(p.date || '')) && (!sp || subjSport(p.subject) === sp)).reduce((a, p) => a + net(p), 0);
     const subs = {}; (await all("SELECT id,data FROM docs WHERE col='subs'")).forEach((r) => { subs[r.id] = parse(r); });
     const trials = (await all("SELECT id,data FROM docs WHERE col='trials' AND id NOT LIKE 'u!_%' ESCAPE '!'")).map((r) => ({ subject: r.id, ...parse(r) }));
     // 체험 후 유료 전환: 체험 시작 이후 그 대상의 실제 결제(테스트 제외)나 관리자 승인 유료 구독이 생긴 경우
@@ -886,32 +910,57 @@ export function makeBilling(h) {
     // 체험 중 활동: 체험 기간 안에 승인된 선수 연결, 쓰인 레슨·피드백
     const coachesOf = async (t) => t.subject.startsWith('a_') ? (await all("SELECT id FROM docs WHERE col='amember' AND coach=? AND json_extract(data,'$.status')='active'", t.subject.slice(2))).map((r) => r.id) : [t.subject.slice(2)];
     const during = [];
-    let dPlayers = 0, dLessons = 0, dFeedback = 0;
+    let dPlayers = 0, dLessons = 0, dFeedback = 0, dPt = 0;
     for (const t of tv) {
       const cs = await coachesOf(t);
       const from = Date.parse(t.view.start + 'T00:00:00+09:00'), to = Date.parse(addDays(t.view.end, 1) + 'T00:00:00+09:00');
-      let pl = 0, le = 0, fb = 0;
+      let pl = 0, le = 0, fb = 0, pr = 0;
       if (cs.length) {
         const ph = cs.map(() => '?').join(',');
-        pl = ((await env.DB.prepare(`SELECT COUNT(DISTINCT player) AS n FROM docs WHERE col='links' AND id NOT LIKE '%!_!_pt' ESCAPE '!' AND coach IN (${ph}) AND json_extract(data,'$.approvedAt')>=? AND json_extract(data,'$.approvedAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
+        // 선수 등록: 골프 선수와 PT 회원 모두 (같은 사람은 한 번)
+        pl = ((await env.DB.prepare(`SELECT COUNT(DISTINCT player) AS n FROM docs WHERE col='links' AND coach IN (${ph}) AND json_extract(data,'$.approvedAt')>=? AND json_extract(data,'$.approvedAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
         le = ((await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE col='lessons' AND coach IN (${ph}) AND json_extract(data,'$.createdAt')>=? AND json_extract(data,'$.createdAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
         fb = ((await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE col='feedback' AND coach IN (${ph}) AND json_extract(data,'$.createdAt')>=? AND json_extract(data,'$.createdAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
+        // PT 트레이너가 쓴 기록(수업·일정·피드백·회원권·인바디)
+        pr = ((await env.DB.prepare(`SELECT COUNT(*) AS n FROM docs WHERE col='ptdocs' AND coach IN (${ph}) AND json_extract(data,'$.createdAt')>=? AND json_extract(data,'$.createdAt')<?`).bind(...cs, from, to).first()) || {}).n || 0;
       }
-      dPlayers += pl; dLessons += le; dFeedback += fb;
-      during.push({ subject: t.subject, kind: t.kind, start: t.view.start, end: t.view.end, state: t.view.state, converted: !!t.conv, players: pl, lessons: le, feedback: fb });
+      dPlayers += pl; dLessons += le; dFeedback += fb; dPt += pr;
+      during.push({ subject: t.subject, kind: t.kind, sport: subjSport(t.subject), start: t.view.start, end: t.view.end, state: t.view.state, converted: !!t.conv, players: pl, lessons: le, feedback: fb, ptRecords: pr });
     }
     // 활동 회원: 최근 30일 안에 기록을 쓴 코치·선수 (근사값: 코치는 피드백·숙제·레슨·일정, 선수는 연습일지·레슨·라운드)
     const since = Date.now() - 30 * 864e5;
     // 쓴 사람만 셈: 선수가 쓴 레슨은 선수 활동, 코치가 쓴 레슨은 코치 활동 (상대방을 활동으로 세지 않음)
-    const activeCoaches = ((await env.DB.prepare("SELECT COUNT(DISTINCT coach) AS n FROM docs WHERE (col IN ('feedback','homework','gclass') OR (col='lessons' AND json_extract(data,'$.author')='coach')) AND coach LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
-    const activePlayers = ((await env.DB.prepare("SELECT COUNT(DISTINCT player) AS n FROM docs WHERE (col IN ('logs','rounds') OR (col='lessons' AND COALESCE(json_extract(data,'$.author'),'player')='player')) AND player LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
-    const block = (f) => ({
-      signups: users.filter((u) => f(u.created)).length,
-      trialStarts: tv.filter((t) => f(t.startedAt)).length,
-      trialEnds: tv.filter((t) => ended(t) && f(Date.parse(endDay(t) + 'T12:00:00+09:00'))).length,
-      conversions: converted.filter((t) => f(t.conv)).length,
-    });
+    const ids = async (q) => new Set((await all(q, since)).map((r) => r.u).filter(Boolean));
+    const gCoach = await ids("SELECT DISTINCT coach AS u FROM docs WHERE (col IN ('feedback','homework','gclass') OR (col='lessons' AND json_extract(data,'$.author')='coach')) AND coach LIKE 'u!_%' ESCAPE '!' AND updated>=?");
+    const gPlayer = await ids("SELECT DISTINCT player AS u FROM docs WHERE (col IN ('logs','rounds') OR (col='lessons' AND COALESCE(json_extract(data,'$.author'),'player')='player')) AND player LIKE 'u!_%' ESCAPE '!' AND updated>=?");
+    // PT: 트레이너가 회원에게 쓴 기록(coach 칸)과 트레이너 자신의 운동(cex), 회원이 직접 쓴 기록(쓴 사람 = 회원)
+    const pTrainer = await ids("SELECT DISTINCT COALESCE(coach, owner) AS u FROM docs WHERE col='ptdocs' AND (coach LIKE 'u!_%' ESCAPE '!' OR json_extract(data,'$.kind')='cex') AND updated>=?");
+    const pMember = await ids("SELECT DISTINCT player AS u FROM docs WHERE col='ptdocs' AND player LIKE 'u!_%' ESCAPE '!' AND json_extract(data,'$.author')=player AND updated>=?");
+    const uni = (...xs) => new Set(xs.flatMap((x) => [...x])).size;
+    const activeCoaches = uni(gCoach, pTrainer), activePlayers = uni(gPlayer, pMember);
+    const block = (f, sp) => {
+      const us = (u) => !sp || userSport('u_' + u.id) === sp, ts = (t) => !sp || subjSport(t.subject) === sp;
+      return {
+        signups: users.filter((u) => us(u) && f(u.created)).length,
+        trialStarts: tv.filter((t) => ts(t) && f(t.startedAt)).length,
+        trialEnds: tv.filter((t) => ts(t) && ended(t) && f(Date.parse(endDay(t) + 'T12:00:00+09:00'))).length,
+        conversions: converted.filter((t) => ts(t) && f(t.conv)).length,
+      };
+    };
     const M = block(inM), Y = block(inY), T = block(() => true);
+    // 종목별(골프·PT): 가입·체험·전환·매출은 주 종목 기준, 활동은 그 종목에 기록을 쓴 사람 기준 (두 종목 모두 활동하면 양쪽에 셈. 합계는 중복 제외)
+    const bySport = {};
+    for (const sp of ['golf', 'pt']) {
+      const fin = finished.filter((t) => subjSport(t.subject) === sp), cv = converted.filter((t) => subjSport(t.subject) === sp);
+      bySport[sp] = {
+        month_: { ...block(inM, sp), revenue: rev((d) => d.slice(0, 7) === month, sp) },
+        year_: { ...block(inY, sp), revenue: rev((d) => d.slice(0, 4) === year, sp) },
+        total: { ...block(() => true, sp), revenue: rev(() => true, sp), users: users.filter((u) => userSport('u_' + u.id) === sp).length },
+        trialNow: tv.filter((t) => subjSport(t.subject) === sp && t.view.state === 'active' && !t.conv).length,
+        conversionRate: rate(cv.length, fin.length), finished: fin.length, converted: cv.length,
+        activeCoaches: (sp === 'golf' ? gCoach : pTrainer).size, activePlayers: (sp === 'golf' ? gPlayer : pMember).size,
+      };
+    }
     return J({
       today, month, year,
       month_: { ...M, revenue: rev((d) => d.slice(0, 7) === month) },
@@ -919,9 +968,9 @@ export function makeBilling(h) {
       total: { ...T, revenue: rev(() => true), users: users.length },
       trialNow: tv.filter((t) => t.view.state === 'active' && !t.conv).length,
       conversionRate: rate(converted.length, finished.length), finished: finished.length, converted: converted.length,
-      activeCoaches, activePlayers,
-      duringTrial: { players: dPlayers, lessons: dLessons, feedback: dFeedback, list: during.sort((a, b) => String(b.start).localeCompare(String(a.start))).slice(0, 200) },
-      notes: ['전환율 = 유료 전환 ÷ (체험이 끝났거나 전환한 체험)', '활동 회원은 최근 30일 기록 기준 근사값', '매출은 결제일 기준, 테스트 결제 제외, 취소 금액 차감(부가세 포함)'],
+      activeCoaches, activePlayers, bySport,
+      duringTrial: { players: dPlayers, lessons: dLessons, feedback: dFeedback, ptRecords: dPt, list: during.sort((a, b) => String(b.start).localeCompare(String(a.start))).slice(0, 200) },
+      notes: ['전환율 = 유료 전환 ÷ (체험이 끝났거나 전환한 체험)', '활동 회원은 최근 30일 기록 기준 근사값(골프: 피드백·숙제·레슨·일정·연습일지·라운드, PT: 수업·일정·피드백·회원권·인바디·운동·식단·통증 기록). 합계는 같은 사람을 한 번만 셈', '종목은 회원의 주 종목(가입한 앱) 기준, 아카데미는 골프', '매출은 결제일 기준, 테스트 결제 제외, 취소 금액 차감(부가세 포함)'],
     });
   }
 

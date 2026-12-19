@@ -31,6 +31,7 @@ tr:last-child td{border-bottom:0}
 .plans{display:grid;gap:14px;margin:14px 0}
 .pc{border:1px solid #E4E7EC;border-radius:14px;padding:16px 18px}
 .pc h3{margin:0 0 4px;font-size:17px;font-weight:900}
+main>h3{font-size:16px;font-weight:900;margin:20px 0 6px}
 .pc .sub{color:#667085;font-size:13px;margin:0 0 8px}
 .pr{font-weight:800;white-space:nowrap}
 .cta{display:inline-block;margin-top:14px;background:#111418;color:#fff;text-decoration:none;font-weight:800;border-radius:12px;padding:12px 18px}
@@ -42,10 +43,11 @@ a{color:#111418}
 <header><div class="in"><a class="logo" href="/">FeedUp.</a><nav><a href="#service">서비스 소개</a><a href="#plans">요금 안내</a><a href="#pay">결제·환불</a><a href="#biz">사업자 정보</a><a href="/terms">약관·정책</a></nav></div></header>
 <main>
 <section class="hero"><h1>코칭을 기록으로,<br>성장을 데이터로</h1>
-<p>Feedup(feedback upgrade)은 좋은하루가 운영하는 서비스로, 강사·선수·학부모를 연결하는 성장 관리 서비스입니다. 웹과 모바일(홈 화면 앱)에서 이용할 수 있습니다.</p>
+<p>Feedup(feedback upgrade)은 좋은하루가 운영하는 서비스로, 강사·선수·학부모를 연결하는 성장 관리 서비스입니다. 지금은 <strong>골프</strong>와 <strong>PT(퍼스널 트레이닝)</strong> 두 분야를 지원하며, 다른 교습 분야로 넓혀 갈 예정입니다. 웹과 모바일(홈 화면 앱)에서 이용할 수 있습니다.</p>
 <a class="cta" href="/">Feedup 시작하기</a></section>
 
 <h2 id="service">서비스 소개</h2>
+<h3 id="golf">골프 — 코치 · 선수 · 학부모 · 아카데미</h3>
 <ul>
 <li><strong>레슨 기록과 피드백</strong>: 코치가 레슨 내용과 피드백, 사진·영상을 선수별로 기록합니다.</li>
 <li><strong>숙제와 연습 기록</strong>: 코치가 연습 과제를 내고, 선수는 연습 체크와 메모를 남깁니다.</li>
@@ -54,19 +56,26 @@ a{color:#111418}
 <li><strong>보호자 연결</strong>: 학부모가 자녀의 기록과 피드백을 함께 확인합니다.</li>
 <li><strong>아카데미 관리</strong>: 대표가 소속 프로와 선수 현황을 보고 담당 프로를 배정·변경합니다.</li>
 </ul>
-<p>선수(학생)와 보호자는 무료로 이용합니다. 유료 이용권은 레슨을 진행하는 개인 코치와 아카데미에 적용됩니다.</p>
+<h3 id="pt">PT — 트레이너 · 회원 (<a href="/pt">feedup.kr/pt</a>)</h3>
+<ul>
+<li><strong>수업 기록과 피드백</strong>: 트레이너가 회원별 수업 내용, 피드백, 사진·영상을 기록합니다.</li>
+<li><strong>운동·식단·통증 기록</strong>: 회원이 개인 운동, 식단, 통증·컨디션을 기록하고 트레이너가 확인합니다.</li>
+<li><strong>인바디·체형 기록</strong>: 체성분 수치와 체형 사진으로 변화를 확인합니다.</li>
+<li><strong>수업 일정·회원권</strong>: 트레이너가 수업 일정과 회원권(횟수·기간)을 관리하고, 수업 전날 알림을 보낼 수 있습니다.</li>
+</ul>
+<p>선수(학생)·PT 회원과 보호자는 무료로 이용합니다. 유료 이용권은 레슨·수업을 진행하는 개인 코치(골프 코치·PT 트레이너)와 아카데미에 적용됩니다.</p>
 
 <h2 id="plans">요금 안내</h2>
 <div class="plans">
-<div class="pc"><h3>개인 코치 이용권</h3><p class="sub">코치 1명이 선수와 연결해 레슨을 관리합니다.</p>
-<ul><li>연결 가능한 선수 20명 또는 40명</li><li>레슨 기록·피드백·사진·영상, 숙제, 연습 기록, 리포트</li></ul>
+<div class="pc"><h3>개인 코치 이용권 (골프 코치 · PT 트레이너 공통)</h3><p class="sub">코치·트레이너 1명이 선수·회원과 연결해 레슨·수업을 관리합니다. 골프와 PT의 가격과 인원 기준은 같습니다.</p>
+<ul><li>연결 가능한 선수·회원 20명 또는 40명 (골프와 PT를 함께 가르치면 골프 선수와 PT 회원을 합쳐 계산하고, 같은 사람은 한 번만 셉니다)</li><li>골프: 레슨 기록·피드백·사진·영상, 숙제, 연습 기록, 리포트</li><li>PT: 수업 기록·피드백·사진·영상, 운동·식단·인바디 확인, 수업 일정·회원권 관리</li></ul>
 <div class="tw"><table><thead><tr><th>이용권</th><th>가격(부가세 포함)</th><th>이용 기간</th></tr></thead><tbody>
 <tr data-plan="c20m"><td>개인 코치 · 선수 20명 · 월간</td><td class="pr">50,000원</td><td>1개월</td></tr>
 <tr data-plan="c20y"><td>개인 코치 · 선수 20명 · 연간</td><td class="pr">400,000원</td><td>12개월</td></tr>
 <tr data-plan="c40m"><td>개인 코치 · 선수 40명 · 월간</td><td class="pr">70,000원</td><td>1개월</td></tr>
 <tr data-plan="c40y"><td>개인 코치 · 선수 40명 · 연간</td><td class="pr">500,000원</td><td>12개월</td></tr>
 </tbody></table></div></div>
-<div class="pc"><h3>아카데미 이용권</h3><p class="sub">대표 포함 프로 최대 4명이 함께 이용합니다.</p>
+<div class="pc"><h3>아카데미 이용권 (골프)</h3><p class="sub">대표 포함 프로 최대 4명이 함께 이용합니다.</p>
 <ul><li>대표 포함 프로 최대 4명, 아카데미 전체 선수 20명 또는 40명</li><li>개인 코치 이용권의 모든 기능 + 담당 프로 배정·변경, 대표 현황 화면</li></ul>
 <div class="tw"><table><thead><tr><th>이용권</th><th>가격(부가세 포함)</th><th>이용 기간</th></tr></thead><tbody>
 <tr data-plan="a20m"><td>아카데미 · 선수 20명 · 월간</td><td class="pr">100,000원</td><td>1개월</td></tr>
@@ -79,7 +88,7 @@ a{color:#111418}
 
 <h2 id="trial">무료 체험</h2>
 <ul>
-<li>개인 코치와 아카데미(대표)는 유료 이용권을 구매하기 전에 무료 체험을 이용할 수 있습니다. 기본 조건은 <b>체험 시작일부터 30일, 선수 20명(아카데미는 대표 포함 프로 4명), 기본 유료 기능 전체</b>입니다.</li>
+<li>개인 코치(골프 코치·PT 트레이너)와 아카데미(대표)는 유료 이용권을 구매하기 전에 무료 체험을 이용할 수 있습니다. 골프와 PT의 체험 조건은 같습니다. 기본 조건은 <b>체험 시작일부터 30일, 선수·회원 20명(아카데미는 대표 포함 프로 4명), 기본 유료 기능 전체</b>입니다.</li>
 <li>카드 등록 없이 시작하며, 체험이 끝나도 자동 결제나 자동 유료 전환은 없습니다.</li>
 <li>체험 기간은 가입일이 아니라 체험을 시작한 날부터 계산하며, 최초 1회만 이용할 수 있습니다. 제공 여부와 조건은 체험 시작 전 서비스 화면에 표시합니다.</li>
 <li>체험이 끝나도 등록한 선수와 기록은 그대로 남아 열람할 수 있고, 새 기록 작성·선수 추가는 이용권 구매 후 이어서 할 수 있습니다. 체험 종료 7일·3일·1일 전에 앱에서 알려 드립니다.</li>
@@ -88,10 +97,11 @@ a{color:#111418}
 
 <h2 id="pay">결제·이용 기간·환불</h2>
 <ul>
-<li>결제 수단: 신용카드 (KG이니시스, 포트원 결제 연동)</li>
+<li>현재 결제 방법: <b>이용권 신청 → 관리자 확인 → 계좌이체</b>. 앱의 내 정보 → 요금제에서 신청하면 관리자가 확인 후 입금 계좌와 금액을 안내하고, 입금이 확인되면 이용 기간이 시작됩니다.</li>
+<li>신용카드 결제는 결제대행사(PG) 심사가 끝난 뒤 제공할 예정입니다. 제공을 시작하면 이 페이지와 앱에서 알려 드립니다.</li>
 <li>이용권은 1개월 또는 12개월 단위로 기간마다 1회 결제하며, 자동 갱신·자동 결제는 하지 않습니다.</li>
 <li>이용 기간이 남아 있을 때 다시 결제하면 남은 기간 뒤로 결제한 기간만큼 연장됩니다.</li>
-<li>결제 즉시 이용권이 적용됩니다.</li>
+<li>입금이 확인되면 바로 이용권이 적용됩니다.</li>
 <li>결제 후 7일 이내에 이용하지 않았다면 전액 환불합니다. 법정 청약철회에 해당하면 관련 법령에 따라 환불합니다.</li>
 <li>결제 7일 이후 고객 변심으로 중도 해지하면 <b>결제금액 − 사용금액 − 잔여 이용금액의 10%</b>를 환불합니다. 사용금액은 실제 결제 금액과 전체 이용 기간 일수로 일할 계산하며(연간 이용권을 월간 가격으로 소급 계산하지 않음), 부가세 포함 결제 금액이 기준입니다.</li>
 <li>회사 귀책 사유로 해지하면 잔여 이용금액의 10%를 공제하지 않고 관련 법령에 따른 환불·배상 기준을 적용합니다. 관련 법령이 더 유리하면 법령을 따릅니다.</li>
@@ -110,7 +120,7 @@ a{color:#111418}
 <tr><th>고객센터 전화</th><td><a href="tel:01054718114" data-biz="phone">010-5471-8114</a></td></tr>
 <tr><th>고객센터 이메일</th><td><a href="mailto:feedup@feedup.kr" data-biz="email">feedup@feedup.kr</a></td></tr>
 <tr><th>홈페이지</th><td><a href="https://feedup.kr">https://feedup.kr</a></td></tr>
-<tr><th>결제대행사</th><td>KG이니시스</td></tr>
+<tr><th>결제 방법</th><td>계좌이체 (이용권 신청 후 관리자 안내). 신용카드 결제는 결제대행사(PG) 심사 후 제공 예정</td></tr>
 <tr><th>호스팅 서비스 제공자</th><td><span data-biz="hosting">Cloudflare, Inc.</span></td></tr>
 </tbody></table></div>
 <div class="biz">© 좋은하루 · Feedup · <a href="/terms#terms">이용약관</a> · <a href="/terms#paid">환불 규정</a> · <a href="/terms#privacy"><strong>개인정보 처리방침</strong></a> · <a href="mailto:feedup@feedup.kr" data-biz="email">feedup@feedup.kr</a></div>

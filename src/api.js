@@ -488,6 +488,7 @@ async function write(env, ME, b) {
       if (kind === 'cex') {
         if (cur && cur.author !== ME) return deny();
         if (del) { if (cur) await delDoc(env, col, id); return J({ ok: true }); }
+        if (!(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402); // 골프 코치 항목(drills c_)과 같은 규칙
         await putDoc(env, col, id, { kind, author: ME, name: str(data.name, 40), part: str(data.part, 10), eq: str(data.eq, 20), updatedAt: Date.now() }, { owner: ME });
         return J({ ok: true });
       }
@@ -503,6 +504,8 @@ async function write(env, ME, b) {
       }
       if (['session', 'class', 'fb', 'pkg'].includes(kind) && role !== 'trainer') return deny();
       if (cur && cur.author !== ME) return deny();
+      // 트레이너가 쓰는 기록(수업·일정·피드백·회원권·인바디): 골프 코치 기록과 같은 이용권 규칙 (유료 운영 중에만 적용)
+      if (role === 'trainer' && !del && !(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
       const pfx = 'pt/' + memberId + '/';
       const keysOf = (d) => [...((d && Array.isArray(d.media)) ? d.media.map((x) => x && x.key) : []), d && d.key].filter((k) => typeof k === 'string' && k.startsWith(pfx));
       if (del) { if (cur) { await removeMedia(env, keysOf(cur)); await delDoc(env, col, id); } return J({ ok: true }); }
@@ -526,9 +529,9 @@ async function write(env, ME, b) {
         return J({ ok: true });
       }
       if (cur.coachId !== ME || data.status !== 'active') return deny();
-      if (cur.status !== 'active' && (await linkSport(env, cur)) === 'golf') {
-        // 골프 선수 승인: 정원·중복 확인과 저장을 한 번에 (동시 승인 보호)
-        const why = await billing().approveLink(env, ME, id, cur);
+      if (cur.status !== 'active') {
+        // 골프 선수·PT 회원 승인: 정원·중복 확인과 저장을 한 번에 (동시 승인 보호). PT 도 골프와 같은 인원 제한 (대표 결정 2026-12-19)
+        const why = await billing().approveLink(env, ME, id, cur, await linkSport(env, cur));
         return why ? fail(why, 402) : J({ ok: true });
       }
       await putDoc(env, col, id, { ...cur, status: 'active', approvedAt: Date.now() }, { coach: cur.coachId, player: cur.playerId });
@@ -584,11 +587,10 @@ async function joinCode(env, ME, b) {
   if (!ex && sport === 'pt') { const o = await getDoc(env, 'links', c.coachId + '__' + ME); if (o && (await linkSport(env, o)) === 'pt') ex = o; }
   const who = sport === 'pt' ? '트레이너' : '코치';
   if (ex) return fail(ex.status === 'active' ? '이미 연결된 ' + who + '예요.' : '이미 요청했어요. ' + who + ' 승인을 기다리는 중이에요.', 409);
-  if (sport === 'golf') {
+  {
     const B = billing();
-    const dup = await B.academyDup(env, c.coachId, ME);
-    if (dup) return fail(dup, 409);
-    if ((await B.billingOn(env)) && !(await B.entitlement(env, c.coachId)).sub.ok) return fail('지금은 이 코치와 연결할 수 없어요. 코치에게 문의해 주세요.', 402);
+    if (sport === 'golf') { const dup = await B.academyDup(env, c.coachId, ME); if (dup) return fail(dup, 409); }
+    if ((await B.billingOn(env)) && !(await B.entitlement(env, c.coachId)).sub.ok) return fail('지금은 이 ' + who + '와 연결할 수 없어요. ' + who + '에게 문의해 주세요.', 402);
   }
   await putDoc(env, 'links', id, { coachId: c.coachId, playerId: ME, status: 'pending', sport, createdAt: Date.now() }, { coach: c.coachId, player: ME });
   const p = await getDoc(env, 'profiles', c.coachId);
@@ -790,9 +792,13 @@ async function giveConsent(env, ME, b, user) {
     if (prev.grefused && prev.gstatus !== 'confirmed') next = { ...next, grefused: true };
     // 신규 가입: 확인 기한은 처음 개인정보를 수집한 때부터 세요 (다시 동의해도 늘어나지 않게)
     else next = { ...next, collectedAt: minorCollectedAt(prev) };
-    // 재동의(약관 버전 변경 등) 때 같은 보호자로 이미 확인된 회원은 이용을 막지 않고, 새 버전 보호자 재확인 필요로 표시만 해요
-    if (prev.gstatus === 'confirmed' && prev.guardian && prev.guardian.email && prev.guardian.email === next.guardian.email) {
-      next = { ...next, gstatus: 'confirmed', gconfirm: prev.gconfirm, greconfirm: !prev.gconfirm || prev.gconfirm.version !== TERMS_VERSION };
+    // 재동의(약관 버전 변경 등) 때 이미 보호자 동의가 확인된 회원은 이용을 막지 않고, 새 버전 보호자 재확인 필요로 표시만 해요.
+    // 보호자 이메일을 다르게 적어도 확인 대기(pending)로 되돌리지 않아요: 되돌리면 첫 수집일 기준 5일 기한이 이미 지나 예약 작업의
+    // 가입 취소·파기 대상이 될 수 있어서예요. 확인된 보호자는 그대로 두고, 바뀐 보호자는 변경 요청(gchangeReq)으로만 남겨 관리자가 확인해요
+    if (prev.gstatus === 'confirmed' && prev.guardian && prev.guardian.email) {
+      const same = prev.guardian.email === next.guardian.email;
+      next = { ...next, guardian: prev.guardian, gstatus: 'confirmed', gconfirm: prev.gconfirm, greconfirm: !same || !prev.gconfirm || prev.gconfirm.version !== TERMS_VERSION };
+      if (!same) next.gchangeReq = { ...ag.ok.guardian, at: Date.now() };
       delete next.greqAt;
     }
   }
@@ -975,7 +981,7 @@ async function adminMinorList(env, extra) {
     const last = (w) => [...ev].reverse().find((e) => e.what === w) || null;
     const isNew = isNewMinorRow(c, r.created, start);
     return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', retro: !isNew, kind: isNew ? 'new' : 'legacy',
-      guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, grejectAt: c.grejectAt || null,
+      guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, gchangeReq: c.gchangeReq || null, grejectAt: c.grejectAt || null,
       mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev,
       collectedAt: minorCollectedAt(c), deadline: isNew && c.gstatus === 'pending' ? minorDeadline(c) : null,
       grefused: !!c.grefused, restricted: c.gstatus !== 'confirmed' && (isNew || !!c.grefused || c.gstatus === 'rejected') };

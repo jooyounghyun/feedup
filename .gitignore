@@ -1,0 +1,6 @@
+# 의존성·빌드·로컬 상태 (Git 에 올리지 않음)
+node_modules
+.wrangler/
+.dev.vars
+.env
+*.log

@@ -18,6 +18,7 @@ $WR d1 execute DB --local --config "$CFG" --persist-to .state/minor --file ../sc
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/trial --file ../schema.sql >/dev/null
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/core --file ../schema.sql >/dev/null
 $WR d1 execute DB --local --config "$CFG" --persist-to .state/pt --file ../schema.sql >/dev/null
+$WR d1 execute DB --local --config "$CFG" --persist-to .state/terms --file ../schema.sql >/dev/null
 
 echo "▶ 로컬 서버 시작 (port $PORT)"
 if curl -s -o /dev/null "http://localhost:$PORT/"; then echo "port $PORT 이 이미 사용 중이에요. PORT=다른번호 로 실행해 주세요."; exit 1; fi
@@ -50,5 +51,8 @@ node trial.test.mjs
 echo "▶ 핵심 기능 회귀 테스트 (로그인·레슨·선수 등록·사진·영상·학부모·보호자 동의, 무료 체험 켬 상태)"
 node core.test.mjs
 
-echo "▶ PT 핵심 기능 테스트 (트레이너 코드·연결·회원/트레이너 기록 권한·사진·영상·연결 해제·체험 적용 범위)"
+echo "▶ PT 핵심 기능 테스트 (트레이너 코드·연결·기록 권한·사진·영상·연결 해제·골프와 같은 체험·요금·인원 규칙·종목별 지표)"
 node pt.test.mjs
+
+echo "▶ 약관 정식 시행(버전 변경) 테스트 (재동의·보호자 재확인·자동 삭제 0건)"
+node terms.test.mjs

@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<script src="/i18n.js?v=5"></script>
+<script src="/i18n.js?v=6"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#FFFFFF">
@@ -584,6 +584,31 @@ function vReport(){
   return h+reportFor(m);
 }
 
+/* ---------- 요금제 · 무료 체험 (골프 코치와 같은 요금제·체험 조건, 서버 src/billing.js) ----------
+   문장 안에 날짜·숫자가 섞여 자동 번역이 어색해서, 영어는 여기서 직접 써요 (K(한국어, 영어)) */
+const K=(ko,en)=>(window.FU_I18N&&FU_I18N.lang==='en')?en:ko;
+const PSUB_ST={trial:['무료 체험 중','Free trial'],none:['이용 중인 요금제 없음','No active plan'],requested:['신청함 · 관리자 확인 중','Requested · under review'],scheduled:['시작 예정','Scheduled'],active:['이용 중','Active'],expiring:['곧 만료','Expiring soon'],expired:['기간 만료','Expired'],suspended:['이용 중지','Suspended']};
+const pWon=n=>K((Number(n)||0).toLocaleString('ko-KR')+'원','KRW '+(Number(n)||0).toLocaleString('en-US'));
+const pDt=x=>esc(String(x||'').replace(/-/g,'.'));
+const pPlanName=x=>{const m=/(\d+)/.exec(x.name)||[],y=x.months===12;return K('회원 '+m[1]+'명 · '+(y?'연간':'월간'),m[1]+' members · '+(y?'Yearly':'Monthly'));};
+const PREFUND_NOTE=['환불: 결제 후 7일 이내 미사용 시 전액, 7일 이후 중도 해지 시 결제금액에서 사용금액(일할)과 남은 금액의 10%를 빼고 환불해요. 회사 사정으로 해지하면 10%를 빼지 않아요.','Refunds: full refund if unused within 7 days of payment. After 7 days, cancelling early refunds the payment minus the used amount (pro-rated by day) and 10% of the remaining amount. No 10% deduction if cancelled for reasons on our side.'];
+function planCard(){
+  const b=Store.data&&Store.data.billing;if(!b)return '';
+  const v=b.sub||{state:'none'},t=b.trial,m=t&&t.mine,st=PSUB_ST[v.state]||['',''];
+  let h='<h2 id="planCard">'+K('요금제 · 무료 체험','Plan · Free trial')+'</h2><div class="card pad">';
+  h+='<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span><b>'+K(st[0],st[1])+'</b></span><span style="font-weight:700">'+(v.ok?b.used+' / '+v.limit+K('명',''):K('회원 '+b.used+'명',b.used+' members'))+'</span></div>';
+  if(v.state==='trial'&&v.trial)h+='<p class="ds" style="font-size:13px;margin:6px 0 0">'+K('체험 기간 '+pDt(v.trial.start)+' – '+pDt(v.trial.end)+' · '+v.trial.daysLeft+'일 남음. 체험이 끝나도 자동 결제는 없어요.','Trial '+pDt(v.trial.start)+' – '+pDt(v.trial.end)+' · '+v.trial.daysLeft+' days left. No automatic payment when the trial ends.')+'</p>';
+  else if(v.start&&v.end&&v.state!=='none'&&v.state!=='requested')h+='<p class="ds" style="font-size:13px;margin:6px 0 0">'+K('기간 ','Period ')+pDt(v.start)+' – '+pDt(v.end)+'</p>';
+  if(b.scope==='academy'){h+='<p class="ds" style="font-size:13px;margin:8px 0 0">'+K('아카데미 요금제로 이용 중이에요. 요금제 신청·변경은 아카데미 대표가 해요.','You are on your academy plan. The academy owner requests or changes the plan.')+'</p></div>';return h;}
+  if(t&&!m&&t.canStart)h+='<div style="border-left:3px solid var(--good,#1E8E5A);padding:8px 10px;margin-top:10px;background:var(--soft)"><b>'+K(t.days+'일 무료 체험',t.days+'-day free trial')+'</b><p style="font-size:13px;margin:4px 0 0;line-height:1.6">'+K('체험 시작일부터 '+t.days+'일 · 회원 '+t.players+'명 · 카드 등록 없음 · 자동 결제와 자동 유료 전환 없음 · 처음 한 번만 · 체험이 끝나도 기록은 그대로 남고 볼 수 있어요. 계속 쓰려면 요금제를 선택해 주세요.',t.days+' days from the day you start · '+t.players+' members · no card needed · no automatic payment or paid conversion · once only · your records stay and remain viewable after the trial. Choose a plan to keep going.')+'</p><label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-top:8px"><input type="checkbox" id="trialAgree" style="margin-top:3px"><span>'+K('위 체험 조건과 <a href="/terms#paid" target="_blank" rel="noopener">이용약관(유료서비스 제4조)</a>을 확인했어요.','I have read the trial terms above and the <a href="/terms#paid" target="_blank" rel="noopener">Terms (Paid Services, Art. 4)</a>.')+'</span></label><button class="pill on" data-a="trialstart" style="margin-top:10px">'+K('무료 체험 시작','Start free trial')+'</button></div>';
+  else if(m&&m.state==='ended'&&!v.ok)h+='<p style="font-size:13px;margin:10px 0 0">'+K('무료 체험이 끝났어요 ('+pDt(m.start)+' – '+pDt(m.end)+'). 기록은 그대로 남아 있어요. 새 기록을 계속 쓰려면 요금제를 선택해 주세요.','Your free trial has ended ('+pDt(m.start)+' – '+pDt(m.end)+'). Your records are kept. Choose a plan to keep writing new records.')+'</p>';
+  else if(t&&!m&&t.enabled&&t.msg&&t.why!=='off')h+='<p class="ds" style="font-size:12.5px;margin:10px 0 0">'+esc(t.msg)+'</p>';
+  const plans=(b.plans||[]).filter(x=>x.kind==='coach');
+  if(v.requested){const rp=plans.find(x=>x.id===v.requested.plan);h+='<p style="margin:10px 0 0;font-size:14px">'+K('신청한 요금제: ','Requested plan: ')+'<b>'+(rp?pPlanName(rp):'')+'</b> ('+pWon(rp&&rp.price)+')<br><span class="ds" style="font-size:13px">'+K('관리자가 확인한 뒤 계좌이체 안내를 드리고, 입금이 확인되면 이용이 시작돼요.','An admin will review it and send bank transfer details; your plan starts once payment is confirmed.')+'</span></p><button class="pill" data-a="plancancel" style="margin-top:8px">'+K('신청 취소','Cancel request')+'</button>';}
+  h+='<div style="margin-top:12px">'+plans.map(x=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--line2)"><span><b>'+pPlanName(x)+'</b><br><span style="font-weight:700">'+pWon(x.price)+'</span><span class="ds" style="font-size:12.5px"> / '+(x.months===12?K('1년','year'):K('1개월','month'))+'</span></span><button class="pill" data-a="planreq" data-v="'+x.id+'"'+(v.requested&&v.requested.plan===x.id?' disabled':'')+'>'+(v.ok&&v.plan===x.id?K('연장 신청','Request renewal'):K('신청','Request'))+'</button></div>').join('')+'</div>';
+  h+='<p class="ds" style="font-size:12.5px;margin:10px 0 0;line-height:1.6">'+K('결제 방법: 이용권을 신청하면 관리자가 확인 후 계좌이체로 안내드려요. 카드 결제는 결제대행사(PG) 심사가 끝난 뒤 제공할 예정이에요. 가격은 부가세 포함이고 골프 코치 요금제와 같아요. 골프와 PT를 함께 가르치면 골프 선수와 PT 회원을 합쳐(같은 사람은 한 번) 인원을 셉니다.','Payment: request a plan and an admin will confirm it and send bank transfer details. Card payment will be offered after the payment gateway (PG) review. Prices include VAT and match the golf coach plans. If you teach both golf and PT, golf players and PT members are counted together (each person once).')+'</p><p class="ds" style="font-size:12.5px;margin:6px 0 0">'+K(PREFUND_NOTE[0],PREFUND_NOTE[1])+' <a href="/terms#paid" target="_blank" rel="noopener">'+K('환불 규정','Refund policy')+'</a></p></div>';
+  return h;
+}
 /* ---------- 내 정보 ---------- */
 function vMe(){
   const me=prof(ME)||{},nm=S.drafts.myname!=null?S.drafts.myname:me.name;
@@ -592,6 +617,7 @@ function vMe(){
   h+='<h2>내 트레이너</h2><div class="card" style="padding:4px 14px">'+(mine.length?mine.map(l=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)"><span style="font-weight:700">'+esc(pName(l.coachId))+(l.status==='pending'?' <span class="badge b-warn">승인 대기</span>':'')+'</span><button class="lnk" style="color:var(--bad)" data-a="unlink" data-v="'+l.id+'">'+(l.status==='pending'?'요청 취소':'연결 해제')+'</button></div>').join(''):'<p class="ds" style="padding:8px 0">연결된 트레이너가 없어요.</p>')+'</div>';
   h+='<div style="display:flex;gap:8px"><input class="inp" data-f="joincode" value="'+esc(S.drafts.joincode||'')+'" placeholder="트레이너에게 받은 코드 6자리" maxlength="8" autocapitalize="characters" style="height:46px"><button class="pill on" data-a="join" style="flex-shrink:0">연결 요청</button></div>';
   h+='<h2>트레이너 기능</h2><div class="card pad">'+(trainerOn()?'<p class="ds" style="margin:0 0 10px">트레이너 기능을 쓰고 있어요. 위쪽 버튼으로 회원 / 트레이너 화면을 바꿀 수 있어요.</p>'+codeCard(true):'<p class="ds" style="margin:0 0 10px;font-size:13.5px;line-height:1.6">회원을 가르치고 있다면 트레이너 기능을 켜세요. 초대 코드가 만들어지고, 연결된 회원의 운동·식단·인바디를 보고 수업 기록과 피드백을 남길 수 있어요.</p><button class="btn" data-a="starttrainer">트레이너 시작하기</button>')+'</div>';
+  if(trainerOn())h+=planCard();
   h+='<h2>휴대폰 알림</h2>'+PUSH.card();
   h+='<h2>의견 보내기</h2><div class="card pad"><p class="ds" style="margin:0 0 10px;font-size:13.5px">써 보시고 불편한 점이나 있었으면 하는 기능을 알려 주세요.</p><button class="btn ghost" data-a="open" data-v="feedback">의견 보내기</button></div>';
   if(hasGolf())h+='<h2>종목</h2><div class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span style="font-weight:700;font-size:14px">골프 · PT를 함께 쓰고 있어요</span><button class="pill on" data-a="gogolf" style="flex-shrink:0">골프로 가기</button></div>';
@@ -1192,6 +1218,9 @@ document.addEventListener('click',async e=>{
     /* 트레이너 */
     case'starttrainer':case'newcode':if(!sportsOf(prof(ME)).includes('pt')){toast('PT 종목이 없는 계정이라 트레이너 기능을 켤 수 없어요. 관리자에게 PT 추가를 문의해 주세요.');break;}try{await API.req('/code',{method:'POST',body:{sport:'pt'}});await Store.load();if(a==='starttrainer'){S.mode='trainer';S.tab='members';try{localStorage.setItem('fu_pt_mode',JSON.stringify('trainer'));}catch(x){}toast('트레이너 기능을 켰어요. 초대 코드를 회원에게 알려 주세요.');}else toast('초대 코드를 만들었어요.');}catch(err){toast(err.message);}render();break;
     case'sharecode':{const c=myCode();if(!c){toast('먼저 초대 코드를 만들어 주세요.');break;}const txt='FeedUp PT 트레이너 초대 코드: '+c+'\n'+location.origin+' 에서 종목을 PT로 골라 가입한 뒤, 내 정보 → 내 트레이너에 입력해 주세요.';if(navigator.share)navigator.share({text:txt}).catch(()=>{});else if(navigator.clipboard)navigator.clipboard.writeText(txt).then(()=>toast('초대 안내를 복사했어요.'),()=>toast('코드: '+c));else toast('코드: '+c);break;}
+    case'trialstart':{const c=document.getElementById('trialAgree');if(!c||!c.checked){toast(K('체험 조건 확인에 체크해 주세요.','Please tick the trial terms box.'));break;}try{await API.req('/trial/start',{method:'POST',body:{agree:true}});await Store.load();toast(K('무료 체험을 시작했어요.','Free trial started.'));}catch(err){toast(err.message);}render();break;}
+    case'planreq':if(!confirm(K('이 요금제를 신청할까요? 관리자가 확인한 뒤 계좌이체로 안내드려요.','Request this plan? An admin will confirm it and send bank transfer details.')))break;try{await API.req('/billing/request',{method:'POST',body:{plan:v}});await Store.load();toast(K('신청했어요. 관리자가 확인 후 안내드려요.','Requested. An admin will contact you.'));}catch(err){toast(err.message);}render();break;
+    case'plancancel':{const b=Store.data&&Store.data.billing,rq=b&&b.sub&&b.sub.requested;if(!rq||!confirm(K('요금제 신청을 취소할까요?','Cancel this plan request?')))break;try{await API.req('/billing/request',{method:'POST',body:{cancel:true,plan:rq.plan}});await Store.load();toast(K('신청을 취소했어요.','Request cancelled.'));}catch(err){toast(err.message);}render();break;}
     case'join':{const c=(S.drafts.joincode||'').trim();if(!c){toast('코드를 넣어 주세요.');break;}try{const j=await API.req('/join',{method:'POST',body:{code:c}});S.drafts.joincode='';await Store.load();toast((j.coachName||'트레이너')+'님에게 연결을 요청했어요.');}catch(err){toast(err.message);}render();break;}
     case'approve':try{await API.req('/docs',{method:'POST',body:{op:'set',col:'links',id:v,data:{status:'active'}}});await Store.load();toast('연결했어요.');}catch(err){toast(err.message);}render();break;
     case'unlink':if(!confirm('연결을 해제할까요?'))break;try{await API.req('/docs',{method:'POST',body:{op:'delete',col:'links',id:v}});await Store.load();}catch(err){toast(err.message);}render();break;

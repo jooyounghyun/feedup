@@ -135,7 +135,8 @@ A = await call(admin, '/admin/minors');
 ok(row(K.me).greconfirm === true, 'M8 admin sees re-check flag');
 await call(K, '/consent', { agree: { ...U14, gemail: 'other' + ge } });
 c = await getC(K.me);
-ok(c.gstatus === 'pending' && !c.retro && c.history.length === 3, 'M8 different guardian → back to pending, history grows');
+// 2026-12-19: 확인된 회원이 다른 보호자 이메일을 적어도 확인 대기로 되돌리지 않아요 (되돌리면 첫 수집일 기준 기한이 지나 자동 가입 취소 대상이 됨)
+ok(c.gstatus === 'confirmed' && c.guardian.email === ge && c.gchangeReq && c.gchangeReq.email === 'other' + ge && c.greconfirm === true && !c.retro && c.history.length === 3, 'M8 different guardian → stays confirmed, change request recorded, history grows');
 for (let i = 0; i < 25; i++) await call(K, '/consent', { agree: U14 });
 ok((await getC(K.me)).history.length === 20, 'M8 history capped at 20');
 /* M9. 기존 회원 소급 대기는 기한이 지나도 자동 삭제하지 않음 / 확인된 신규 회원도 그대로 */

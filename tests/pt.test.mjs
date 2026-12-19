@@ -1,6 +1,6 @@
 // PT(트레이너·회원) 핵심 기능 회귀 테스트 (2026-12-19 정식 출시 전 점검): 가입, 트레이너 코드·연결 요청·승인, 종목 섞임 차단,
 // 회원 기록(운동·식단·통증)·트레이너 기록(수업·일정·피드백·회원권)·인바디 권한, 사진·영상 업로드·열람·차단·삭제, 연결 해제,
-// 무료 체험·요금제 적용 범위(현재 동작 기록). 무료 체험 켬·유료 운영 꺼짐 상태. 로컬 가짜 D1·R2 만 사용 (운영 연결 없음)
+// 무료 체험·요금제(골프와 동일), 유료 운영 꺼짐/켬에 따른 인원·기록 규칙, 성장 지표 골프·PT 구분. 로컬 가짜 D1·R2 만 사용 (운영 연결 없음)
 import { getPlatformProxy } from 'wrangler';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -39,7 +39,7 @@ const id = (k, n) => k + '_' + RUN + n;
 
 const A = { ip: '10.95.9.1', email: 'admin@test.local' };
 await call(A, '/auth/signup', { email: A.email, password: PW, name: '관리자', space: 'academy', agree: AG }); A.me = (await call(A, '/me')).j.me;
-ok((await call(A, '/admin/billing/trial', { action: 'config', enabled: true, existing: true })).s === 200 && (await call(A, '/admin/billing')).j.enforce === false, 'setup: trial ON (B), enforce OFF');
+ok((await call(A, '/admin/billing/trial', { action: 'config', enabled: true, existing: true, players: 2 })).s === 200 && (await call(A, '/admin/billing')).j.enforce === false, 'setup: trial ON (B), enforce OFF');
 
 /* P1. PT 가입: 종목 PT, 골프 공간 없음 */
 const T = await user('Trainer', 'pt'), M = await user('Member', 'pt'), X = await user('Stranger', 'pt'), G = await user('GolfPlayer');
@@ -105,23 +105,75 @@ ok((await call(M, '/docs', { op: 'delete', col: 'links', id: LID })).s === 200, 
 ok((await doc(T, id('session', 4), { memberId: M.me, date: '2026-12-21' })).s === 403 && (await raw(T, '/media/' + encodeURIComponent(mj.key))).status === 403, 'P5 trainer loses write and media access');
 ok(!!(await getDoc('ptdocs', id('log', 1))) && (await raw(M, '/media/' + encodeURIComponent(mj.key))).status === 200, 'P5 member keeps own records and media');
 
-/* P6. 무료 체험·요금제 적용 범위 — 현재 동작 기록 (대표 결정 필요: PT 전용 요금·체험 정책 미정)
-   PT 트레이너도 '개인 코치'로 보아 30일 체험 시작·개인 코치 이용권 신청이 돼요. 선수 수 한도는 골프 연결에만 걸려요 */
+/* P6. 무료 체험·요금제: PT 트레이너도 골프 코치와 같은 30일 체험·같은 가격 (대표 결정 2026-12-19) */
 const tr = await call(T, '/trial/start', { agree: true });
-ok(tr.s === 200 && tr.j.trial && tr.j.trial.kind === 'coach' && tr.j.trial.days === 30, 'P6 (current) PT trainer can start 30-day trial as personal coach');
+ok(tr.s === 200 && tr.j.trial && tr.j.trial.kind === 'coach' && tr.j.trial.days === 30 && tr.j.trial.players === 2, 'P6 PT trainer starts 30-day trial (same terms as golf coach)');
+{ const b = (await call(T, '/state')).j.billing;
+  ok(b && b.sub.state === 'trial' && b.sub.limit === 2 && b.trial && b.trial.mine, 'P6 PT app state carries trial status for plan card');
+  const cp = (b.plans || []).filter((x) => x.kind === 'coach').map((x) => x.id + ':' + x.price).join(',');
+  ok(cp === 'c20m:50000,c20y:400000,c40m:70000,c40y:500000', 'P6 PT trainer sees same personal plans & prices as golf (' + cp + ')'); }
 const brq = await call(T, '/billing/request', { plan: 'c20m' });
-ok(brq.s === 200 && brq.j.sub.state === 'requested', 'P6 (current) PT trainer can request personal coach plan');
+ok(brq.s === 200 && brq.j.sub.state === 'requested', 'P6 PT trainer requests personal plan (manual → bank transfer)');
 ok((await call(T, '/billing/request', { plan: 'c20m', cancel: true })).s === 200, 'P6 plan request cancel');
 const gc = await user('GolfCoach'); await call(gc, '/code', { sport: 'golf' });
-ok((await call(gc, '/trial/start', { agree: true })).s === 200, 'P6 golf coach trial works in same run');
+const gtr = await call(gc, '/trial/start', { agree: true });
+ok(gtr.s === 200 && gtr.j.trial.days === tr.j.trial.days && gtr.j.trial.players === tr.j.trial.players, 'P6 golf coach trial has identical terms');
+ok((await call(T, '/trial/start', { agree: true })).s !== 200, 'P6 PT trial only once');
+
+/* P9. 유료 운영(enforce) 꺼짐: 기존 회원 권한은 줄지 않아요 */
+const lid = async (c, m) => ((await env.DB.prepare("SELECT id FROM docs WHERE col='links' AND coach=? AND player=?").bind(c.me, m.me).first()) || {}).id;
+const approve = async (c, m) => call(c, '/docs', { op: 'set', col: 'links', id: await lid(c, m), data: { status: 'active' } });
+const joinTo = async (m, code) => (await call(m, '/join', { code })).s;
+const T2 = await user('Trainer2', 'pt'); const code2 = (await call(T2, '/code', { sport: 'pt' })).j.code;
+const N = [await user('N1', 'pt'), await user('N2', 'pt'), await user('N3', 'pt')];
+for (let i = 0; i < 3; i++) { await joinTo(N[i], code2); ok((await approve(T2, N[i])).s === 200, 'P9 enforce OFF: no-plan trainer approves member ' + (i + 1)); }
+ok((await doc(T2, id('session', 20), { memberId: N[0].me, date: '2026-12-19' })).s === 200, 'P9 enforce OFF: no-plan trainer writes session');
+ok((await doc(T2, id('cex', 20), { name: '스쿼트' })).s === 200, 'P9 enforce OFF: no-plan trainer writes own exercise');
+const K = [await user('K1', 'pt'), await user('K2', 'pt'), await user('K3', 'pt')];
+for (const k of K) await joinTo(k, code);
+ok((await approve(T, K[0])).s === 200, 'P9 enforce OFF: trial trainer approves member 1');
+// 골프+PT 함께 가르치는 코치 (체험 인원 2명)
+const GT = await user('GolfPtCoach'); ok((await call(A, '/admin/sports', { id: GT.me, sports: ['golf', 'pt'] })).s === 200, 'P9 admin adds PT to golf coach');
+const gtcode = (await call(GT, '/code', { sport: 'golf' })).j.code, pcode = (await call(GT, '/code', { sport: 'pt' })).j.code;
+ok((await call(GT, '/trial/start', { agree: true })).s === 200, 'P9 golf+PT coach starts trial');
+const GP = [await user('GP1'), await user('GP2')], PM = [await user('PM1', 'pt'), await user('PM2', 'pt')];
+await joinTo(GP[0], gtcode); await joinTo(GP[1], gtcode); await joinTo(PM[0], pcode); await joinTo(PM[1], pcode);
+ok((await approve(GT, GP[0])).s === 200 && (await approve(GT, PM[0])).s === 200 && (await approve(GT, PM[1])).s === 200, 'P9 enforce OFF: golf+PT coach approves 1 golf + 2 PT (no limit before enforce)');
+ok((await call(GT, '/state')).j.billing.used === 3, 'P9 plan usage counts golf players + PT members together');
+
+/* P10. 유료 운영 켬: PT 에도 골프와 같은 인원·기록 규칙 */
+ok((await call(A, '/admin/billing/enforce', { on: true })).s === 200, 'P10 enforce ON');
+ok((await approve(T, K[1])).s === 200, 'P10 trial trainer approves member 2 (limit 2)');
+{ const r = await approve(T, K[2]); ok(r.s === 402 && /인원\(2명\)/.test(r.j.error || ''), 'P10 trial trainer blocked at 3rd member (' + (r.j.error || r.s) + ')'); }
+ok((await doc(T, id('session', 21), { memberId: K[0].me, date: '2026-12-19' })).s === 200, 'P10 trial trainer can write session');
+{ const r = await approve(GT, GP[1]); ok(r.s === 402, 'P10 golf+PT coach: golf approval blocked by combined count (' + (r.j.error || r.s) + ')'); }
+{ const N4 = await user('N4', 'pt'); ok((await joinTo(N4, code2)) === 402, 'P10 no-plan trainer: new member join refused'); }
+{ const r = await doc(T2, id('session', 22), { memberId: N[0].me, date: '2026-12-20' }); ok(r.s === 402, 'P10 no-plan trainer: new session write blocked (402)'); }
+ok((await doc(T2, id('cex', 21), { name: '런지' })).s === 402, 'P10 no-plan trainer: own exercise write blocked');
+ok((await doc(T2, id('session', 20), {}, 'delete')).s === 200, 'P10 no-plan trainer can still delete own record');
+ok((await doc(N[0], id('log', 20), { memberId: N[0].me, date: '2026-12-19', items: [] })).s === 200, 'P10 member of no-plan trainer still writes own log');
+ok(!!(await call(T2, '/state')).j.ptdocs && (await call(T2, '/state')).s === 200, 'P10 no-plan trainer can still view');
+ok((await call(A, '/admin/billing/enforce', { on: false })).s === 200, 'P10 enforce OFF again');
+ok((await doc(T2, id('session', 23), { memberId: N[0].me, date: '2026-12-21' })).s === 200, 'P10 after enforce OFF: write restored');
+
 /* P7. 예약 작업(수업 하루 전 알림 포함)이 PT 일정과 함께 오류 없이 돈다 */
 let cronOk = true; try { await scheduledReminders(E); } catch (e) { cronOk = false; console.log(e); }
 ok(cronOk, 'P7 scheduled run with PT classes');
 
-/* P8. 성장 지표의 골프·PT 구분 (현재 상태 확인용 출력, 판정 없음) */
-{ const g = (await call(A, '/admin/billing/growth')).j;
-  console.log('  [지표 확인] 가입 전체 ' + g.total.signups + '명(종목 구분 없음) · 체험 시작 ' + g.total.trialStarts + '건(PT 트레이너 포함, 구분 없음) · 활동 코치 ' + g.activeCoaches + ' · 활동 선수 ' + g.activePlayers + ' (PT 기록은 활동에 안 잡힘: PT 트레이너·회원 활동이 있어도 0 가능)');
-  console.log('  [지표 응답 키] ' + Object.keys(g).join(',')); }
+/* P8. 성장 지표: 골프·PT 별도 + 합계, PT 활동 포함 */
+{ const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+  ok((await call(A, '/admin/billing/payment', { subject: 'c_' + T.me, amount: 50000, date: today, method: 'transfer' })).s === 200, 'P8 record PT trainer payment');
+  const g = (await call(A, '/admin/billing/growth')).j, S = g.bySport || {};
+  ok(S.golf && S.pt, 'P8 growth has golf and PT');
+  for (const k of ['signups', 'trialStarts', 'conversions', 'revenue']) ok(S.golf.total[k] + S.pt.total[k] === g.total[k] && S.golf.month_[k] + S.pt.month_[k] === g.month_[k], 'P8 golf + PT = total for ' + k);
+  ok(S.golf.total.users + S.pt.total.users === g.total.users, 'P8 users split');
+  const nPt = ((await env.DB.prepare("SELECT COUNT(*) AS n FROM docs WHERE col='profiles' AND json_extract(data,'$.field.id')='pt'").first()) || {}).n;
+  ok(S.pt.total.signups === nPt && nPt >= 13, 'P8 PT signups = PT-profile users (' + nPt + ')');
+  ok(S.pt.total.trialStarts >= 1 && S.golf.total.trialStarts >= 2, 'P8 trials split (PT ' + S.pt.total.trialStarts + ', golf ' + S.golf.total.trialStarts + ')');
+  ok(S.pt.total.conversions >= 1 && S.pt.month_.revenue >= 50000, 'P8 PT conversion & revenue counted');
+  ok(S.pt.activeCoaches >= 2 && S.pt.activePlayers >= 2, 'P8 PT trainers/members active (' + S.pt.activeCoaches + '/' + S.pt.activePlayers + ')');
+  ok(g.activeCoaches >= S.pt.activeCoaches && g.activeCoaches <= S.golf.activeCoaches + S.pt.activeCoaches && g.activePlayers >= S.pt.activePlayers, 'P8 total active includes PT (distinct union)');
+  ok(g.duringTrial.ptRecords >= 1, 'P8 PT records during trial counted'); }
 console.log(`\nPT 핵심 기능 테스트 결과: 통과 ${pass} / 실패 ${failN}`);
 await dispose();
 process.exit(failN ? 1 : 0);

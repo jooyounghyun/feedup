@@ -277,6 +277,21 @@ document.addEventListener('change',async e=>{
 // 사업자·고객센터 정보: 전화·이메일·통신판매업 신고번호를 바꾸면 첫 화면·서비스 소개·약관에 함께 반영돼요 (src/biz.js)
 /* ---------- 성장 지표 (신규 가입·체험·유료 전환·활동·매출) ---------- */
 let G=null,gMonth='';
+// 종목별(골프·PT)과 합계. 가입·체험·전환·매출은 주 종목 기준이라 골프 + PT = 합계, 활동은 같은 사람을 합계에서 한 번만 셈
+function sportTable(G){
+  const S=G.bySport;if(!S)return '';
+  const g=S.golf,p=S.pt,c=(a,b,t,f)=>'<td class="n">'+(f||String)(a)+'</td><td class="n">'+(f||String)(b)+'</td><td class="n"><b>'+(f||String)(t)+'</b></td>';
+  const r=(l,k,f)=>'<tr><td>'+l+'</td>'+c(g.month_[k],p.month_[k],G.month_[k],f)+c(g.total[k],p.total[k],G.total[k],f)+'</tr>';
+  const pc=v=>v==null?'–':v+'%',dash='<td class="n muted">–</td><td class="n muted">–</td><td class="n muted">–</td>';
+  return '<p style="margin:14px 0 4px"><b>종목별</b> <span class="muted" style="font-size:12.5px">골프 · PT · 합계</span></p><div class="tw"><table><thead><tr><th></th><th class="n">골프 '+esc(G.month)+'</th><th class="n">PT '+esc(G.month)+'</th><th class="n">합계 '+esc(G.month)+'</th><th class="n">골프 전체</th><th class="n">PT 전체</th><th class="n">합계 전체</th></tr></thead><tbody>'+
+    r('신규 가입','signups')+r('체험 시작','trialStarts')+r('체험 종료','trialEnds')+r('유료 전환','conversions')+r('매출(부가세 포함)','revenue',won)+
+    '<tr><td>전체 회원</td>'+dash+c(g.total.users,p.total.users,G.total.users)+'</tr>'+
+    '<tr><td>체험 중</td>'+dash+c(g.trialNow,p.trialNow,G.trialNow)+'</tr>'+
+    '<tr><td>체험 → 유료 전환율</td>'+dash+c(g.conversionRate,p.conversionRate,G.conversionRate,pc)+'</tr>'+
+    '<tr><td>활동 코치·트레이너 (30일)</td>'+dash+c(g.activeCoaches,p.activeCoaches,G.activeCoaches)+'</tr>'+
+    '<tr><td>활동 선수·회원 (30일)</td>'+dash+c(g.activePlayers,p.activePlayers,G.activePlayers)+'</tr>'+
+    '</tbody></table></div>';
+}
 async function loadGrowth(){
   let box=document.getElementById('growth');
   if(!box){box=document.createElement('div');box.id='growth';const bl=document.getElementById('billing');$('#main').insertBefore(box,bl||$('#main').querySelector('h2'));}
@@ -285,11 +300,12 @@ async function loadGrowth(){
   const M=G.month_,Y=G.year_,T=G.total,inp='height:34px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font:inherit';
   const row=(l,k,fmt)=>'<tr><td>'+l+'</td><td class="n">'+(fmt||String)(M[k])+'</td><td class="n">'+(fmt||String)(Y[k])+'</td><td class="n">'+(fmt||String)(T[k])+'</td></tr>';
   let h='<h2>성장 지표 <small>'+esc(G.month)+' · '+esc(G.year)+'년 · 전체</small></h2>';
-  h+='<div class="grid kpis">'+kpi('체험 → 유료 전환율',G.conversionRate==null?'–':G.conversionRate+'%','전환 '+G.converted+' / 종료·전환 '+G.finished,true)+kpi('체험 중',G.trialNow,'')+kpi('활동 코치',G.activeCoaches,'최근 30일 기록')+kpi('활동 선수',G.activePlayers,'최근 30일 기록')+kpi('이번 달 매출',won(M.revenue),'')+kpi(G.year+'년 매출',won(Y.revenue),'')+'</div>';
+  h+='<div class="grid kpis">'+kpi('체험 → 유료 전환율',G.conversionRate==null?'–':G.conversionRate+'%','전환 '+G.converted+' / 종료·전환 '+G.finished,true)+kpi('체험 중',G.trialNow,'')+kpi('활동 코치·트레이너',G.activeCoaches,'최근 30일 · 골프 '+(G.bySport?G.bySport.golf.activeCoaches:'–')+' · PT '+(G.bySport?G.bySport.pt.activeCoaches:'–'))+kpi('활동 선수·회원',G.activePlayers,'최근 30일 · 골프 '+(G.bySport?G.bySport.golf.activePlayers:'–')+' · PT '+(G.bySport?G.bySport.pt.activePlayers:'–'))+kpi('이번 달 매출',won(M.revenue),'')+kpi(G.year+'년 매출',won(Y.revenue),'')+'</div>';
   h+='<div class="card" style="margin-top:10px"><label style="font-size:13px">기준 월 <input id="g_month" type="month" value="'+esc(G.month)+'" style="'+inp+'"></label>'+
     '<div class="tw" style="margin-top:8px"><table><thead><tr><th></th><th class="n">'+esc(G.month)+'</th><th class="n">'+esc(G.year)+'년</th><th class="n">전체</th></tr></thead><tbody>'+
     row('신규 가입','signups')+row('체험 시작','trialStarts')+row('체험 종료','trialEnds')+row('유료 전환','conversions')+row('매출(부가세 포함)','revenue',won)+'</tbody></table></div>'+
-    '<p style="margin:10px 0 4px"><b>체험 중 활동</b> 선수 등록 <b class="num">'+G.duringTrial.players+'</b>명 · 레슨 기록 <b class="num">'+G.duringTrial.lessons+'</b>건 · 코치 피드백 <b class="num">'+G.duringTrial.feedback+'</b>건</p>'+
+    sportTable(G)+
+    '<p style="margin:10px 0 4px"><b>체험 중 활동</b> 선수 등록 <b class="num">'+G.duringTrial.players+'</b>명 · 레슨 기록 <b class="num">'+G.duringTrial.lessons+'</b>건 · 코치 피드백 <b class="num">'+G.duringTrial.feedback+'</b>건 · PT 트레이너 기록 <b class="num">'+(G.duringTrial.ptRecords||0)+'</b>건</p>'+
     '<p class="muted" style="font-size:12px;margin:0">'+G.notes.map(esc).join(' · ')+'</p></div>';
   box.innerHTML=h;
   $('#g_month').onchange=e=>{gMonth=e.target.value;loadGrowth();};
@@ -363,7 +379,7 @@ function renderMinors(){
   const row=m=>{const g=m.guardian||{},d=day(m.greqAt),over=m.status==='pending'&&!m.retro&&m.deadline&&m.deadline<=Date.now(),op=mopen&&mopen.id===m.id;
     const st=(ST[m.status]||m.status)+(m.retro&&m.status!=='legacy'?' (기존 회원)':'');
     let h='<tr'+(over?' style="background:#fff4f2"':'')+'><td><div class="nm">'+esc(m.name||'(이름 없음)')+'</div><div class="em">'+esc(m.email)+'</div></td>'+
-      '<td><span class="r '+(m.status==='confirmed'?'parent':'')+'">'+esc(st)+'</span>'+(m.restricted?'<div class="em">새 기록 작성 제한 중</div>':m.retro&&m.status!=='confirmed'?'<div class="em">별도 확인 대상 · 이용 유지 (기한·자동 취소 없음)</div>':'')+(m.greconfirm?'<div class="em"><b>새 약관 버전 보호자 재확인 필요</b></div>':'')+
+      '<td><span class="r '+(m.status==='confirmed'?'parent':'')+'">'+esc(st)+'</span>'+(m.restricted?'<div class="em">새 기록 작성 제한 중</div>':m.retro&&m.status!=='confirmed'?'<div class="em">별도 확인 대상 · 이용 유지 (기한·자동 취소 없음)</div>':'')+(m.greconfirm?'<div class="em"><b>새 약관 버전 보호자 재확인 필요</b></div>':'')+(m.gchangeReq?'<div class="em">보호자 변경 요청: '+esc(m.gchangeReq.name||'')+' '+esc(m.gchangeReq.email||'')+' (확인 전까지 기존 보호자 유지)</div>':'')+
         (m.gconfirm?'<div class="em">확인 '+dtm(m.gconfirm.at)+' · '+(m.gconfirm.method==='phone'?'전화':'이메일 회신')+'</div>':'')+(m.grejectAt?'<div class="em">'+ymd(m.grejectAt)+'</div>':'')+'</td>'+
       '<td>'+(g.email||g.phone?'<div class="nm">'+esc(g.name||'')+'</div><div class="em">'+esc(g.email||g.phone)+'</div>':'<span class="muted">–</span>')+'</td>'+
       '<td class="n">'+(m.greqAt?ymd(m.greqAt)+'<div class="em"'+(over?' style="color:#c0392b;font-weight:700"':'')+'>'+d+'일 경과'+(m.deadline?(over?' · 기한 지남(다음 정기 처리 때 취소·파기)':' · 기한 '+dtm(m.deadline)):'')+'</div>':'')+

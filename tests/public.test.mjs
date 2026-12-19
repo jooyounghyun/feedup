@@ -37,6 +37,13 @@ ok(staticIndex.includes('href="/about"'), '첫 화면에서 서비스 소개 링
 ok(!/자동 갱신·결제됩니다|정기결제로 제공/.test(terms), '약관에 자동 갱신·정기결제 문구 없음 (실제는 기간마다 1회 결제)');
 ok(/KG이니시스/.test(terms) && !/\[결제대행사명\]/.test(terms), '약관·처리방침 결제대행사 = KG이니시스');
 ok(/휴대전화번호/.test(terms), '처리방침에 결제창 전달 항목(휴대전화번호) 기재');
+// 2026-12-19 대표 결정: 골프·PT 동시 출시, 현재 결제는 신청 후 계좌이체, 카드는 PG 심사 후. AI·국외 이전·접속 기록은 실제 운영과 일치
+ok(/골프/.test(about) && /PT\(퍼스널 트레이닝\)/.test(about) && /href="\/pt"/.test(about) && /골프 코치 · PT 트레이너 공통/.test(about), '서비스 소개: 골프·PT 함께 소개, 같은 요금');
+ok(/이용권 신청 → 관리자 확인 → 계좌이체/.test(about) && /결제대행사\(PG\) 심사가 끝난 뒤 제공할 예정/.test(about) && !/결제 수단: 신용카드/.test(about), '서비스 소개: 현재 결제 방법 = 신청 후 계좌이체, 카드는 PG 심사 후');
+ok(/입금\(계좌이체\)하는 방식/.test(terms) && /결제대행사 심사가 끝난 뒤 제공/.test(terms) && !/신용카드로 합니다/.test(terms), '유료 약관: 현재 계좌이체, 카드는 심사 후');
+ok(!/Anthropic/.test(terms) && !/AI 정리 요청 시/.test(terms) && /외부 AI 사업자에게 개인정보 처리를 위탁하거나 개인정보를 이전하지 않습니다/.test(terms), '처리방침: 현재 외부 AI 위탁·국외 이전 없음');
+ok(!/통신비밀보호법/.test(terms) && /원래 값으로 저장하지 않습니다/.test(terms) && !/접속 기록을 보관합니다/.test(terms), '처리방침: 접속 IP·기록 문구가 실제와 일치 (3개월 보관 주장 없음)');
+ok(/PT: 운동 기록, 식단, 통증/.test(terms), '처리방침: PT 기록 항목 기재');
 ok(terms.includes('mailto:' + EMAIL) && terms.includes('이메일: <a href="mailto:' + EMAIL + '" data-biz="email">'), '약관 사업자 정보·개인정보 보호책임자 이메일');
 
 // 2026-12-18 대표 지시: 확정 사업자 정보, 한곳 관리(data-biz), 통신판매업 번호 임의 기재 금지, 부가세 포함, 무료 체험 없음
@@ -59,7 +66,7 @@ ok(!/무료 체험(은|을) 제공하지 않습니다/.test(terms + about) && !/
   const t4 = paid0(terms).slice(paid0(terms).indexOf('제4조 (무료 체험)'), paid0(terms).indexOf('<strong>제5조'));
   const tr = about.slice(about.indexOf('id="trial"'), about.indexOf('id="pay"'));
   for (const [nm, x] of [['약관 제4조', t4], ['서비스 소개', tr]]) {
-    ok(/체험 시작일부터 30일/.test(x) && /선수 20명/.test(x) && /프로 4명/.test(x), nm + ': 기본 조건 30일·20명·프로 4명');
+    ok(/체험 시작일부터 30일/.test(x) && /선수(·회원)? 20명/.test(x) && /프로 4명/.test(x), nm + ': 기본 조건 30일·20명·프로 4명');
     ok(/카드 등록/.test(x) && /자동(으로)? ?(결제|유료)/.test(x), nm + ': 카드 등록 없음·자동 결제/전환 없음');
     ok(/가입일이 아니라 체험을 시작한 날부터/.test(x) && /최초 1회/.test(x), nm + ': 시작일 기준·최초 1회');
     ok(/기록은 그대로/.test(x) && /열람/.test(x), nm + ': 종료 후 기록 유지·열람');
