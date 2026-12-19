@@ -876,15 +876,19 @@ function agBlock(){
   return '<div class="agwrap"><button class="agck agall'+(all?' on':'')+'" data-act="agall" aria-pressed="'+!!all+'"><span class="agbox">'+I.check+'</span>필수 약관 전체 동의</button>'+
     row('terms','[필수] 서비스 이용약관','terms')+row('privacy','[필수] 개인정보 수집·이용','privacy')+row('overseas','[필수] 개인정보 국외 이전(서버 운영)','overseas')+
     '<div class="agage"><button class="'+(a.age==='14+'?'on':'')+'" data-act="agage" data-v="14+">만 14세 이상이에요</button><button class="'+(a.age==='u14'?'on':'')+'" data-act="agage" data-v="u14">만 14세 미만이에요</button></div>'+
-    (a.age==='u14'?'<div class="agg"><p>만 14세 미만은 보호자의 동의가 필요해요. Feedup이 보호자 이메일로 동의 안내를 보내고, 보호자가 회신해 동의가 확인되면 이용할 수 있어요. 가입 신청일부터 5일 안에 확인되지 않거나 보호자가 동의하지 않으면 가입 신청이 취소되고 입력한 정보는 파기돼요.</p><input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="margin-top:8px">'+row('gok','[필수] 보호자 동의 확인을 위해 보호자 이름·이메일을 Feedup에 알려요','')+'</div>':'')+'</div>';
+    (a.age==='u14'?'<div class="agg"><p>'+(minorPrevLegacy()?'만 14세 미만 회원은 보호자의 동의 확인을 부탁드려요. Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 기존 회원은 확인 전에도 지금처럼 이용할 수 있고, 기록은 그대로 유지돼요.':'만 14세 미만은 보호자의 동의가 필요해요. Feedup이 보호자 이메일로 동의 안내를 보내고, 보호자가 회신해 동의가 확인되면 이용할 수 있어요. 가입 신청일부터 5일 안에 확인되지 않거나 보호자가 동의하지 않으면 가입 신청이 취소되고 입력한 정보는 파기돼요.')+'</p><input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="margin-top:8px">'+row('gok','[필수] 보호자 동의 확인을 위해 보호자 이름·이메일을 Feedup에 알려요','')+'</div>':'')+'</div>';
 }
 // 만 14세 미만: 보호자 동의 확인 전에는 대기 화면 (서버도 쓰기를 막아요)
-// 신규 가입 확인 대기·거부: 대기 화면. 기존 회원(확인 기록 없음·소급 확인 중): 기존 기록은 보이고 새 기록 작성만 제한 (서버도 막아요)
+// 신규 가입(정책 시행 후 가입) 확인 대기·거부: 대기 화면. 기존 회원(정책 시행 전 가입): 지금처럼 이용, 보호자 확인 요청 안내만 표시.
+// 기존 회원은 보호자가 동의를 거부한 경우에만 새 기록 작성이 제한돼요 (서버도 같은 기준)
+// 다시 동의하는 기존 회원(정책 시행 전 가입·소급 확인): 5일 기한·가입 취소 안내 대신 기존 회원 안내
+function minorPrevLegacy(){const c=USER&&Store.data&&Store.data.consents&&Store.data.consents[ME];return !!(S.legacy||(c&&(c.retro||(c.age14===false&&!c.gstatus))));}
 function minorWait(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&!c.retro&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
 function minorLimited(){const c=Store.data.consents[ME];return !!(c&&c.age14===false&&c.gstatus!=='confirmed')&&!minorWait();}
+function minorRestricted(){const c=Store.data.consents[ME];return minorLimited()&&c.gstatus==='rejected';}
 function minorBar(){if(!minorLimited())return '';const c=Store.data.consents[ME]||{},pend=c.gstatus==='pending',a=S.ag||{},ist='width:100%;height:46px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--card);margin-top:8px';
-  return '<div class="card" style="border:1.5px solid var(--ink);margin-bottom:12px"><p style="font-weight:800;margin:0 0 6px">'+(pend?'보호자 동의를 확인하고 있어요':'보호자 동의 확인이 필요해요')+'</p>'+
-    '<p class="muted" style="font-size:13.5px;line-height:1.6;margin:0">만 14세 미만 회원은 보호자(법정대리인)의 동의가 확인되어야 새 기록을 쓰거나 바꿀 수 있어요. 지금까지의 기록 보기와 탈퇴는 그대로 할 수 있어요.</p>'+
+  return '<div class="card" style="border:1.5px solid var(--ink);margin-bottom:12px"><p style="font-weight:800;margin:0 0 6px">'+(pend?'보호자 동의를 확인하고 있어요':minorRestricted()?'보호자 동의 확인이 필요해요':'보호자 동의 확인을 부탁드려요')+'</p>'+
+    '<p class="muted" style="font-size:13.5px;line-height:1.6;margin:0">'+(minorRestricted()?'보호자 동의가 확인되어야 새 기록을 쓰거나 바꿀 수 있어요. 지금까지의 기록 보기와 탈퇴는 그대로 할 수 있어요.':'만 14세 미만 회원은 보호자(법정대리인)의 동의 확인을 부탁드려요. 확인 전에도 지금처럼 이용할 수 있고, 기록은 그대로 유지돼요.')+'</p>'+
     (pend?'<p class="muted" style="font-size:13.5px;margin:8px 0">보호자 이메일: <b>'+esc(maskMail(c.guardian&&c.guardian.email))+'</b></p><p class="muted" style="font-size:13.5px;margin:0 0 10px">Feedup이 보호자 이메일로 동의 안내를 보내고, 회신을 확인해요.</p><button class="btn sm" data-act="minorcheck">확인됐는지 다시 보기</button>'
       :(c.gstatus==='rejected'?'<p class="muted" style="font-size:13.5px;margin:8px 0 0">보호자 동의가 확인되지 않았어요. 보호자 정보를 다시 알려 주면 다시 확인할게요.</p>':'')+
       '<input type="text" data-field="ag-gname" value="'+esc(a.gname||'')+'" placeholder="보호자 이름" autocomplete="off" style="'+ist+'"><input type="email" data-field="ag-gemail" value="'+esc(a.gemail||'')+'" placeholder="보호자 이메일" inputmode="email" autocomplete="off" style="'+ist+'">'+
@@ -2062,7 +2066,7 @@ document.addEventListener('click',async e=>{
         if(su&&!agOk())throw new Error('약관 동의와 나이 확인을 완료해 주세요.');
         const j=await API.req(su?'/auth/signup':'/auth/login',{method:'POST',body:{email:D.email,password:D.pw,name:D.name,space:su&&D.sport==='golf'?D.space:undefined,app:su&&D.sport==='pt'?'pt':undefined,agree:su?S.ag:undefined}});
         USER=j.user;ME=j.me;delete D.pw;delete D.pw2;S.loading=true;render();
-        await Store.load();try{S.admin=!!(await API.req('/me')).admin;}catch(e){}S.loading=false;
+        await Store.load();try{const mj=await API.req('/me');S.admin=!!mj.admin;S.legacy=!!mj.legacyMember;}catch(e){}S.loading=false;
       }catch(err){S.authErr=err.message;}
       S.authBusy=false;render();break;}
     case'logout':ask('로그아웃할까요?','로그아웃',async()=>{try{await API.req('/auth/logout',{method:'POST'});}catch(e){}location.reload();});break;
@@ -2252,7 +2256,7 @@ async function boot(){
   render();
   try{
     const j=await API.req('/me');
-    USER=j.user;ME=j.me;S.admin=!!j.admin;
+    USER=j.user;ME=j.me;S.admin=!!j.admin;S.legacy=!!j.legacyMember;
     await Store.load();
     if(window.FeedupPay){S.pay=await FeedupPay.config();const pr=await FeedupPay.resume();if(pr){if(pr.error)toast(pr.error);else{await Store.load();toast('결제가 확인됐어요. 이용 기간이 연장됐어요.');}}}
   }catch(e){

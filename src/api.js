@@ -105,7 +105,7 @@ async function currentUser(req, env) {
   const t = getCookie(req, SESS);
   if (!t) return null;
   const r = await env.DB.prepare(
-    'SELECT u.id,u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?'
+    'SELECT u.id,u.email,u.created FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?'
   ).bind(await sha(t), Date.now()).first();
   return r || null;
 }
@@ -119,9 +119,13 @@ const GUARDIAN_EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\
 // 만 14세 미만 중 법정대리인 동의 확인 기록이 없는 회원인지 (확인 대기·거부·기존 가입자 모두).
 // 이런 회원은 새 기록 작성 등 개인정보 처리가 따르는 쓰기를 막고, 기존 기록 조회(GET)·탈퇴·보호자 동의 요청만 허용해요.
 // 기존 회원의 자료는 자동으로 지우지 않아요 (2026-12-18 대표 지시)
-async function minorBlocked(env, ME) {
+// 2026-12-19 대표 결정: 정책 시행 전에 가입한 기존 회원은 이번 정책으로 이용 권한을 바꾸지 않아요 (확인 대상으로 따로 관리).
+// 기존 회원은 보호자가 동의를 거부한 경우(관리자가 개별 기록)에만 제한돼요
+async function minorBlocked(env, ME, user) {
   const c = await getDoc(env, 'consents', ME);
-  return !!(c && c.age14 === false && c.gstatus !== 'confirmed');
+  if (!(c && c.age14 === false && c.gstatus !== 'confirmed')) return false;
+  if (await isLegacyMinor(env, c, user && user.created)) return c.gstatus === 'rejected';
+  return true;
 }
 // 동의 이력: 동의서를 덮어쓸 때 이전 동의의 요지(버전·일시·나이 구분·보호자 확인 상태)를 남겨요. 보호자 연락처는 남기지 않아요
 function consentSnap(c) {
@@ -761,16 +765,18 @@ async function mediaDelete(env, ME, key) {
   return J({ ok: true });
 }
 
-async function giveConsent(env, ME, b) {
+async function giveConsent(env, ME, b, user) {
   const ag = checkAgree(b.agree);
   if (ag.err) return fail(ag.err);
   // 만 14세 미만으로 가입한 회원이 스스로 '만 14세 이상'으로 바꿔 보호자 확인을 건너뛰지 못하게 해요(바뀌었으면 고객센터에서 확인)
   const prev = await getDoc(env, 'consents', ME);
   if (prev && prev.age14 === false && ag.ok.age14) return fail('만 14세 미만으로 가입한 계정은 나이 확인을 직접 바꿀 수 없어요. 문의: feedup@feedup.kr', 403);
   let next = ag.ok;
+  // 정책 시행 전에 가입한 회원이 (처음으로 또는 다시) 만 14세 미만으로 동의하면 기존 회원 확인 대상(retro)이에요. 기한·자동 취소 없음
+  if (next.age14 === false && (!prev || prev.age14 !== false) && (await isLegacyMinor(env, null, user && user.created))) next = { ...next, retro: true };
   if (prev && prev.age14 === false && next.age14 === false) {
     // 기존 가입(확인 기록 없음)·소급 확인 중이던 회원은 소급 절차로 이어가요 (가입 취소 대상 아님)
-    if (prev.retro || !prev.gstatus) next = { ...next, retro: true };
+    if (prev.retro || !prev.gstatus || (await isLegacyMinor(env, null, user && user.created))) next = { ...next, retro: true };
     // 신규 가입: 확인 기한은 처음 개인정보를 수집한 때부터 세요 (다시 동의해도 늘어나지 않게)
     else next = { ...next, collectedAt: minorCollectedAt(prev) };
     // 재동의(약관 버전 변경 등) 때 같은 보호자로 이미 확인된 회원은 이용을 막지 않고, 새 버전 보호자 재확인 필요로 표시만 해요
@@ -783,11 +789,11 @@ async function giveConsent(env, ME, b) {
   return J({ ok: true });
 }
 // 보호자 동의 요청(소급 포함): 기존 가입·거부된 기존 회원·확인 대기 회원이 보호자 이름·이메일을 (다시) 알려요
-async function guardianRequest(env, ME, b) {
+async function guardianRequest(env, ME, b, user) {
   const c = await getDoc(env, 'consents', ME);
   if (!c || c.age14 !== false) return fail('만 14세 미만 회원만 쓸 수 있어요.', 404);
   if (c.gstatus === 'confirmed') return fail('이미 보호자 동의가 확인됐어요.');
-  const retro = !!(c.retro || !c.gstatus);
+  const retro = await isLegacyMinor(env, c, user && user.created);
   if (c.gstatus === 'rejected' && !retro) return fail('보호자 동의가 확인되지 않은 신규 가입이에요. 고객센터로 문의해 주세요: feedup@feedup.kr', 403);
   const name = str(b.gname, 30).trim(), email = str(b.gemail, 120).trim().toLowerCase();
   if (!name || !GUARDIAN_EMAIL.test(email)) return fail('보호자 이름과 이메일을 확인해 주세요.');
@@ -836,7 +842,27 @@ async function purgeUser(env, userId) {
 // 동의 거부·기한 내 미확인 → 신규 가입 신청 취소 + 아동·보호자 개인정보와 기록 파기(purgeUser).
 // 기존 회원(이 방식 도입 전 가입, retro)은 소급 확인 절차를 유지하고 일괄 자동 삭제하지 않아요.
 const minorCollectedAt = (c) => (c && (c.collectedAt || c.at)) || null;
-const isNewMinor = (c) => !!(c && c.age14 === false && c.gstatus && !c.retro);
+// 신규 정책 시행 시각: 이 버전이 운영에서 처음 실행될 때 한 번 기록되고 바뀌지 않아요 (sys/minorPolicy.startAt).
+// 이 시각 이전에 가입(users.created)한 회원 = 기존 회원. 다시 로그인하거나 약관에 다시 동의해도 기존 회원으로 남아요
+let MINOR_POLICY_START = null;
+async function minorPolicyStart(env) {
+  if (MINOR_POLICY_START) return MINOR_POLICY_START;
+  const now = Date.now();
+  await env.DB.prepare("INSERT OR IGNORE INTO docs(col,id,owner,player,coach,data,updated) VALUES('sys','minorPolicy',NULL,NULL,NULL,?,?)")
+    .bind(JSON.stringify({ startAt: now }), now).run();
+  const d = await getDoc(env, 'sys', 'minorPolicy');
+  const t = d && Number(d.startAt);
+  if (Number.isFinite(t) && t > 0) MINOR_POLICY_START = t;
+  return MINOR_POLICY_START || now;
+}
+// 기존 회원 판정: 가입 시각이 시행 전이거나, 예전 방식 동의서(확인 상태 없음)·소급 확인 표시가 있으면 기존 회원. 가입 시각을 모르면 안전하게 기존 회원
+async function isLegacyMinor(env, c, created) {
+  if (c && (c.retro || !c.gstatus)) return true;
+  if (!(typeof created === 'number' && created > 0)) return true;
+  return created < (await minorPolicyStart(env));
+}
+// 5일 기한·자동 가입 취소 대상 = 시행 이후 가입한 신규 회원만
+const isNewMinorRow = (c, created, start) => !!(c && c.age14 === false && c.gstatus && !c.retro && typeof created === 'number' && created >= start);
 const minorDeadline = (c) => { const t = minorCollectedAt(c); return t ? t + MINOR_DEADLINE_DAYS * 864e5 : null; };
 // 가입 취소 기록: 누구인지 알 수 없는 최소 정보만 남겨요 (사유·수집 시각·취소 시각·처리자). 개인정보 없음
 async function cancelMinorSignup(env, id, c, reason, by) {
@@ -846,11 +872,12 @@ async function cancelMinorSignup(env, id, c, reason, by) {
 // 매일 예약 작업: 기한(수집 후 5일)이 지난 신규 가입 미확인·거부 건을 취소·파기해요. 기존 회원(retro)은 건드리지 않아요
 async function minorExpiry(env, now) {
   now = now || Date.now();
-  const rows = (await env.DB.prepare("SELECT id, data FROM docs WHERE col='consents' AND json_extract(data,'$.age14') = 0").all()).results || [];
+  const start = await minorPolicyStart(env);
+  const rows = (await env.DB.prepare("SELECT d.id, d.data, u.created FROM docs d LEFT JOIN users u ON ('u_' || u.id) = d.id WHERE d.col='consents' AND json_extract(d.data,'$.age14') = 0").all()).results || [];
   let n = 0;
   for (const r of rows) {
     const c = JSON.parse(r.data);
-    if (!isNewMinor(c) || c.gstatus === 'confirmed') continue;
+    if (!isNewMinorRow(c, r.created, start) || c.gstatus === 'confirmed') continue;
     const dl = minorDeadline(c);
     if (c.gstatus === 'rejected' || (c.gstatus === 'pending' && dl && dl <= now)) {
       await cancelMinorSignup(env, r.id, c, c.gstatus === 'rejected' ? 'rejected' : 'expired', 'system');
@@ -871,6 +898,8 @@ async function adminMinors(env, admin, b) {
     if (!/^u_[a-z0-9]{4,40}$/.test(id)) return fail('대상을 찾지 못했어요.', 404);
     const c = await getDoc(env, 'consents', id);
     if (!c || c.age14 !== false) return fail('만 14세 미만 회원이 아니에요.', 404);
+    const urow = await env.DB.prepare('SELECT created FROM users WHERE id=?').bind(id.slice(2)).first();
+    const isNew = isNewMinorRow(c, urow && urow.created, await minorPolicyStart(env));
     const proof = (await getDoc(env, 'gproof', id)) || { events: [] };
     const memo = str(b.memo, 300), now = Date.now(), g = c.guardian || {};
     const ev = { what: b.action, at: now, by: admin.email, status: c.gstatus || 'legacy', version: c.version || null };
@@ -901,13 +930,13 @@ async function adminMinors(env, admin, b) {
       // 동의 거부·미확인: 회원 동의서의 보호자 정보 파기. 증빙에 남은 보호자 연락처도 지워요(일시·방법만 남김). 이용 제한은 계속
       Object.assign(ev, { memo });
       // 신규 가입: 동의 거부·미확인 → 가입 신청 취소, 아동·보호자 개인정보와 기록 파기 (증빙도 함께 파기, 개인정보 없는 취소 기록만 남김)
-      if (isNewMinor(c)) { await cancelMinorSignup(env, id, c, 'rejected', admin.email); return adminMinorList(env, { cancelledId: id }); }
+      if (isNew) { await cancelMinorSignup(env, id, c, 'rejected', admin.email); return adminMinorList(env, { cancelledId: id }); }
       next = { ...c, gstatus: 'rejected', guardian: null, grejectAt: now };
       delete next.greject;
       proof.events = (proof.events || []).map((e) => ({ ...e, to: e.to ? '(파기)' : undefined, replyFrom: e.replyFrom ? '(파기)' : undefined, guardianName: e.guardianName ? '(파기)' : undefined }));
     } else if (b.action === 'delete') {
       // 신규 가입 신청만 관리자가 취소할 수 있어요. 기존 회원(소급 확인 대상)의 자료는 지우지 않아요 (본인 탈퇴만)
-      if (c.retro || !c.gstatus) return fail('기존 회원은 관리자가 삭제하지 않아요. 이용 제한만 유지되고, 탈퇴는 본인이 할 수 있어요.');
+      if (!isNew) return fail('기존 회원(정책 시행 전 가입)은 관리자가 삭제하지 않아요. 확인 대상으로 관리되고, 탈퇴는 본인이 할 수 있어요.');
       if (!(c.gstatus === 'pending' || c.gstatus === 'rejected')) return fail('동의 확인 전이거나 거부된 신규 가입만 취소할 수 있어요.');
       await cancelMinorSignup(env, id, c, 'admin', admin.email);
     } else return fail('지원하지 않는 작업이에요.');
@@ -924,6 +953,7 @@ async function adminMinors(env, admin, b) {
   return adminMinorList(env, {});
 }
 async function adminMinorList(env, extra) {
+  const start = await minorPolicyStart(env);
   const rows = (await env.DB.prepare("SELECT d.id, d.data, u.email, u.created FROM docs d LEFT JOIN users u ON ('u_' || u.id) = d.id WHERE d.col='consents' AND json_extract(d.data,'$.age14') = 0").all()).results || [];
   const names = {}, proofs = {};
   for (const r of (await env.DB.prepare("SELECT id, json_extract(data,'$.name') AS name FROM docs WHERE col='profiles' AND id IN (SELECT id FROM docs WHERE col='consents' AND json_extract(data,'$.age14') = 0)").all()).results || []) names[r.id] = r.name;
@@ -931,14 +961,16 @@ async function adminMinorList(env, extra) {
   const list = rows.map((r) => {
     const c = JSON.parse(r.data), ev = (proofs[r.id] && proofs[r.id].events) || [];
     const last = (w) => [...ev].reverse().find((e) => e.what === w) || null;
-    return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', retro: !!(c.retro || !c.gstatus),
+    const isNew = isNewMinorRow(c, r.created, start);
+    return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', retro: !isNew, kind: isNew ? 'new' : 'legacy',
       guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, grejectAt: c.grejectAt || null,
       mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev,
-      collectedAt: minorCollectedAt(c), deadline: isNewMinor(c) && c.gstatus === 'pending' ? minorDeadline(c) : null };
+      collectedAt: minorCollectedAt(c), deadline: isNew && c.gstatus === 'pending' ? minorDeadline(c) : null,
+      restricted: c.gstatus !== 'confirmed' && (isNew || c.gstatus === 'rejected') };
   }).sort((a, b) => (b.greqAt || b.consentAt || 0) - (a.greqAt || a.consentAt || 0));
   const cancels = (await env.DB.prepare("SELECT data FROM docs WHERE col='minorcancel'").all()).results || [];
   const cnt = { expired: 0, rejected: 0, admin: 0 }; cancels.forEach((r) => { const k = JSON.parse(r.data).reason; if (k in cnt) cnt[k]++; });
-  return J({ minors: list, deadlineDays: MINOR_DEADLINE_DAYS, deadlineReview: false, cancelled: cnt, ...extra });
+  return J({ minors: list, policyStart: start, legacyUnconfirmed: list.filter((x) => x.kind === 'legacy' && x.status !== 'confirmed').length, deadlineDays: MINOR_DEADLINE_DAYS, deadlineReview: false, cancelled: cnt, ...extra });
 }
 
 /* ---------------- admin ---------------- */
@@ -1198,6 +1230,7 @@ async function runReminders(env, when) {
 }
 export async function scheduledReminders(env) {
   if (!env.DB) return;
+  try { await minorPolicyStart(env); } catch (e) { console.error('minor policy start', e); }
   const r = await runReminders(env);
   try { r.minorCancelled = await minorExpiry(env); } catch (e) { console.error('minor expiry', e); }
   try { r.subs = await billing().expiryReminders(env, pushTo); } catch (e) { console.error('sub reminders', e); }
@@ -1230,6 +1263,8 @@ export async function onRequest({ request: req, env, params }) {
   const m = req.method;
   try {
     if (!env.DB) return fail('서버 설정 오류: D1 데이터베이스(DB)가 연결되지 않았어요.', 500);
+    // 신규 보호자 동의 정책 시행 시각을 가입 처리보다 먼저 확정해요 (첫 실행 때 한 번 기록, 이후엔 메모리 값)
+    await minorPolicyStart(env);
     if (m !== 'GET') {
       const o = req.headers.get('origin');
       if (o && new URL(o).host !== new URL(req.url).host) return fail('허용되지 않은 요청이에요.', 403);
@@ -1246,10 +1281,10 @@ export async function onRequest({ request: req, env, params }) {
     if (!user) return fail('로그인이 필요해요.', 401);
     const ME = 'u_' + user.id;
     // 보호자 동의 확인 전 만 14세 미만: 읽기·동의·탈퇴·로그아웃만 가능
-    if (m !== 'GET' && !['/consent', '/consent/guardian', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME)))
+    if (m !== 'GET' && !['/consent', '/consent/guardian', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME, user)))
       return fail('보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
 
-    if (path === '/me' && m === 'GET') return J({ user, me: ME, admin: await isAdmin(env, user) });
+    if (path === '/me' && m === 'GET') return J({ user: { id: user.id, email: user.email }, me: ME, admin: await isAdmin(env, user), legacyMember: (await isLegacyMinor(env, null, user.created)) });
     if (path === '/push/key' && m === 'GET') return J({ key: (await vapidKeys(env)).pub });
     if (path === '/push/sub' && m === 'POST') return await pushSub(env, ME, await body(req));
     if (path === '/push/unsub' && m === 'POST') return await pushUnsub(env, ME, await body(req));
@@ -1289,8 +1324,8 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/code' && m === 'POST') return await makeCode(env, ME, await body(req));
     if (path === '/join' && m === 'POST') return await joinCode(env, ME, await body(req));
     if (path === '/pcode' && m === 'POST') return await makePcode(env, ME);
-    if (path === '/consent' && m === 'POST') return await giveConsent(env, ME, await body(req));
-    if (path === '/consent/guardian' && m === 'POST') return await guardianRequest(env, ME, await body(req));
+    if (path === '/consent' && m === 'POST') return await giveConsent(env, ME, await body(req), user);
+    if (path === '/consent/guardian' && m === 'POST') return await guardianRequest(env, ME, await body(req), user);
     if (path === '/account/delete' && m === 'POST') return await deleteAccount(req, env, user);
     if (path === '/media' && m === 'POST') return await mediaPut(req, env, ME, new URL(req.url));
     if (path === '/upload/start' && m === 'POST') return await bigStart(env, ME, await body(req));

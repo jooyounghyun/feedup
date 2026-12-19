@@ -1,4 +1,5 @@
-// 만 14세 미만 보호자 동의: 기존 가입 회원(확인 기록 없음) 제한·소급 확인·증빙 분리·기존 회원 자동 삭제 없음·재동의 이력.
+// 만 14세 미만 보호자 동의: 기존 회원(정책 시행 전 가입)은 이용 유지·별도 확인 대상·자동 삭제 없음, 증빙 분리, 재동의 이력.
+// 2026-12-19 대표 결정(적용 대상 변경): 신규 정책 시행 시각(sys/minorPolicy) 이전 가입 = 기존 회원. 기한·자동 취소는 시행 후 신규 가입만.
 // 2026-12-19 대표 결정: 신규 가입은 개인정보 수집일부터 5일 안에 확인되지 않거나 거부되면 가입 취소·파기(예약 작업).
 // 기존 회원 상태는 API 로 만들 수 없어 로컬 가짜 D1 에 직접 넣어요 (운영 DB 연결 없음). 2026-12-18 대표 지시
 import { getPlatformProxy } from 'wrangler';
@@ -42,11 +43,12 @@ const L1 = await user('LegacyKid');
 ok((await call(L1, '/code', { sport: 'golf' })).s === 200, 'M1 setup: legacy kid had used the app');
 ok((await call(L1, '/docs', { op: 'set', col: 'logs', id: L1.me + '__2026-12-01', data: { date: '2026-12-01', memo: '옛 기록' } })).s === 200, 'M1 setup: old record');
 await setC(L1.me, legacyOf(await getC(L1.me)));
-const before = await docCount(L1.me);
+let before = await docCount(L1.me);
 const st = await call(L1, '/state');
 ok(st.s === 200 && JSON.stringify(st.j.logs || {}).includes('옛 기록'), 'M1 legacy minor can still view existing records');
-ok((await call(L1, '/docs', { op: 'set', col: 'logs', id: L1.me + '__2026-12-02', data: { date: '2026-12-02', note: '새 기록' } })).s === 403, 'M1 legacy minor cannot write new record');
-ok((await call(L1, '/code', { sport: 'golf' })).s === 403 && (await call(L1, '/push/sub', { endpoint: 'https://x' })).s === 403, 'M1 other personal-data writes blocked');
+ok((await call(L1, '/docs', { op: 'set', col: 'logs', id: L1.me + '__2026-12-02', data: { date: '2026-12-02', note: '새 기록' } })).s === 200, 'M1 legacy minor keeps writing (permission unchanged)');
+ok((await call(L1, '/code', { sport: 'golf' })).s === 200, 'M1 legacy minor other writes unchanged');
+before = await docCount(L1.me);
 ok((await call(L1, '/consent', { agree: AG })).s === 403, 'M1 cannot self-switch to 14+');
 /* M2. 예약 작업: 기존 회원은 자동 삭제 없음, 신규 가입은 수집 후 5일 지나면 취소·파기 (5일 안은 유지) */
 const N1 = { ip: '10.71.0.1' };
@@ -85,7 +87,7 @@ ok((await call(L1, '/consent/guardian', { gname: '새보호자', gemail: 'Parent
 let c = await getC(L1.me);
 ok(c.gstatus === 'pending' && c.retro === true && c.guardian.email === 'parent.l1@minor.local' && c.history && c.history.length === 1 && c.history[0].gstatus === 'legacy', 'M4 pending (retro), previous consent kept in history');
 ok(!JSON.stringify(c.history).includes('010-0000-0000') && !JSON.stringify(c.history).includes('parent.l1'), 'M4 history keeps no guardian contact');
-ok((await call(L1, '/state')).s === 200 && (await call(L1, '/docs', { op: 'set', col: 'logs', id: L1.me + '__2026-12-03', data: { date: '2026-12-03' } })).s === 403, 'M4 still read-only while pending');
+ok((await call(L1, '/state')).s === 200 && (await call(L1, '/docs', { op: 'set', col: 'logs', id: L1.me + '__2026-12-03', data: { date: '2026-12-03' } })).s === 200, 'M4 legacy keeps using the app while pending (retro)');
 ok((await call(admin, '/admin/minors', { action: 'delete', id: L1.me })).s === 400, 'M4 retro pending still not deletable by admin');
 /* M5. 증빙: 발송 → 회신 확인, 아동에게 내부 메모·관리자 정보 비노출 */
 ok((await call(admin, '/admin/minors', { action: 'mailsent', id: L1.me, sentAt: kst(), ref: '보낸편지함', memo: 'INTERNAL-MEMO-1' })).s === 200, 'M5 mail-sent recorded');
@@ -103,7 +105,7 @@ ok((await call(L1, '/docs', { op: 'set', col: 'logs', id: L1.me + '__2026-12-04'
 /* M6. 소급 확인 ② 기존 회원 보호자 전화 확인 */
 const L2 = await user('LegacyKid2'); await setC(L2.me, legacyOf(await getC(L2.me)));
 ok((await call(admin, '/admin/minors', { action: 'confirm', id: L2.me, method: 'phone' })).s === 400, 'M6 phone confirm needs call time');
-ok((await call(admin, '/admin/minors', { action: 'confirm', id: L2.me, method: 'phone', replyAt: kst(), memo: '통화' })).s === 200 && (await call(L2, '/code', { sport: 'golf' })).s === 200, 'M6 legacy confirmed by phone → unblocked');
+ok((await call(admin, '/admin/minors', { action: 'confirm', id: L2.me, method: 'phone', replyAt: kst(), memo: '통화' })).s === 200 && (await call(L2, '/code', { sport: 'golf' })).s === 200, 'M6 legacy confirmed by phone');
 /* M7. 기존 회원 거부: 보호자 정보·증빙 연락처 파기, 자료는 유지, 조회·탈퇴 가능, 다시 요청 가능 */
 const L3 = await user('LegacyKid3'); await call(L3, '/code', { sport: 'golf' }); await setC(L3.me, legacyOf(await getC(L3.me)));
 await call(L3, '/consent/guardian', { gname: '보호자3', gemail: 'p3' + RUN + '@minor.local' });
@@ -113,7 +115,7 @@ ok((await call(admin, '/admin/minors', { action: 'reject', id: L3.me, memo: '미
 c = await getC(L3.me); const p3 = await proof(L3.me);
 ok(c.gstatus === 'rejected' && c.guardian === null && c.retro === true && !JSON.stringify(p3).includes('p3' + RUN), 'M7 guardian contact destroyed (consent + evidence)');
 ok(p3.events.some((e) => e.what === 'reject' && e.at) && p3.events.some((e) => e.what === 'mailsent' && e.sentAt), 'M7 evidence keeps times·actions');
-ok((await docCount(L3.me)) >= n3 - 0 && (await call(L3, '/state')).s === 200 && (await call(L3, '/code', { sport: 'golf' })).s === 403, 'M7 data kept, read ok, write blocked');
+ok((await docCount(L3.me)) >= n3 - 0 && (await call(L3, '/state')).s === 200 && (await call(L3, '/code', { sport: 'golf' })).s === 403, 'M7 guardian refused → data kept, read ok, write blocked');
 ok((await call(L3, '/consent/guardian', { gname: '보호자3', gemail: 'p3b' + RUN + '@minor.local' })).s === 200 && (await getC(L3.me)).gstatus === 'pending', 'M7 legacy can request again');
 ok((await call(L3, '/account/delete', { password: PW })).s === 200 && !(await proof(L3.me)) && (await docCount(L3.me)) === 0, 'M7 self-withdrawal removes account, data and evidence');
 /* M8. 재동의 구조 (약관 버전은 그대로): 이력 보존, 같은 보호자로 확인된 회원은 확인 유지 */
@@ -157,6 +159,72 @@ const rr = await call(admin, '/admin/minors', { action: 'reject', id: KR.me, mem
 ok(rr.s === 200 && !rr.j.minors.find((m) => m.id === KR.me) && !(await getC(KR.me)) && !(await proof(KR.me)) && (await q('SELECT 1 FROM users WHERE id=?', KR.me.slice(2))).length === 0, 'M10 new signup reject → cancelled immediately, data and evidence destroyed');
 const last = JSON.parse((await q("SELECT data FROM docs WHERE col='minorcancel' ORDER BY updated DESC LIMIT 1"))[0].data);
 ok(last.reason === 'rejected' && last.by === 'admin@test.local' && !JSON.stringify(last).includes(KR.me), 'M10 anonymous cancellation record (reason·admin)');
+
+/* M11. 적용 대상 변경 (2026-12-19): 신규 정책 시행 시각 기준으로 기존·신규 구분 */
+const sysP = async () => { const r = await q("SELECT data FROM docs WHERE col='sys' AND id='minorPolicy'"); return r[0] ? JSON.parse(r[0].data) : null; };
+const P0 = await sysP();
+ok(P0 && P0.startAt > 0 && P0.startAt <= Date.now(), 'M11 policy start recorded once on first run');
+await scheduledReminders(E); await call(admin, '/admin/minors');
+ok((await sysP()).startAt === P0.startAt, 'M11 policy start never moves (cron, admin)');
+A = await call(admin, '/admin/minors');
+ok(A.j.policyStart === P0.startAt && typeof A.j.legacyUnconfirmed === 'number', 'M11 admin sees policy start and legacy count');
+const setCreated = (me, t) => env.DB.prepare('UPDATE users SET created=? WHERE id=?').bind(t, me.slice(2)).run();
+// (a) 시행 전 가입했지만 동의서가 새 방식(pending, retro 표시 없음)인 회원 → 가입 시각으로 기존 회원
+const G1 = { ip: '10.73.0.1' };
+await call(G1, '/auth/signup', { email: 'g1' + RUN + '@minor.local', password: PW, name: 'G1', space: 'academy', agree: { ...U14, gemail: 'g1' + ge } });
+G1.me = (await call(G1, '/me')).j.me;
+ok((await call(G1, '/code', { sport: 'golf' })).s === 403, 'M11 (control) post-start u14 signup is blocked until confirmed');
+await setCreated(G1.me, P0.startAt - 30 * 864e5);
+const g1c = await getC(G1.me); await setC(G1.me, { ...g1c, collectedAt: Date.now() - 20 * 864e5, at: Date.now() - 20 * 864e5 });
+ok((await call(G1, '/me')).j.legacyMember === true, 'M11 /me marks pre-start member as legacy');
+ok((await call(G1, '/code', { sport: 'golf' })).s === 200 && (await call(G1, '/docs', { op: 'set', col: 'logs', id: G1.me + '__2026-12-05', data: { date: '2026-12-05' } })).s === 200, 'M11 pre-start member not blocked');
+const g1n = await docCount(G1.me);
+const mcA = (await q("SELECT COUNT(*) AS n FROM docs WHERE col='minorcancel'"))[0].n;
+await scheduledReminders(E);
+ok(!!(await getC(G1.me)) && (await q('SELECT 1 FROM users WHERE id=?', G1.me.slice(2))).length === 1 && (await docCount(G1.me)) === g1n, 'M11 pre-start member past 5 days → not cancelled, data intact');
+ok((await q("SELECT COUNT(*) AS n FROM docs WHERE col='minorcancel'"))[0].n === mcA, 'M11 no cancellation record for legacy');
+A = await call(admin, '/admin/minors');
+ok(row(G1.me).kind === 'legacy' && row(G1.me).retro === true && row(G1.me).deadline === null && row(G1.me).restricted === false, 'M11 admin: legacy, no deadline, not restricted');
+ok((await call(admin, '/admin/minors', { action: 'delete', id: G1.me })).s === 400 && (await docCount(G1.me)) === g1n, 'M11 admin cannot delete pre-start member');
+// (b) 시행 전 가입·동의서 없음 → 지금 만 14세 미만으로 동의 → 기존 회원 확인 대상
+const G2 = await user('G2');
+await setCreated(G2.me, P0.startAt - 60 * 864e5);
+await env.DB.prepare("DELETE FROM docs WHERE col='consents' AND id=?").bind(G2.me).run();
+ok((await call(G2, '/consent', { agree: { ...U14, gemail: 'g2' + ge } })).s === 200, 'M11 pre-start member first consent as u14');
+c = await getC(G2.me);
+ok(c.retro === true && c.gstatus === 'pending', 'M11 marked retro (legacy check target)');
+ok((await call(G2, '/code', { sport: 'golf' })).s === 200, 'M11 pre-start member keeps using the app');
+await setC(G2.me, { ...c, collectedAt: Date.now() - 10 * 864e5 });
+// (c) 다시 로그인 + 약관 재동의(버전 바뀐 상황 흉내)해도 신규로 바뀌지 않음
+await call(G2, '/auth/logout', {}); G2.cookie = '';
+ok((await call(G2, '/auth/login', { email: (await q('SELECT email FROM users WHERE id=?', G2.me.slice(2)))[0].email, password: PW })).s === 200, 'M11 re-login ok');
+await setC(G2.me, { ...(await getC(G2.me)), version: 'old-version' });
+ok((await call(G2, '/consent', { agree: { ...U14, gemail: 'g2' + ge } })).s === 200, 'M11 re-consent ok');
+c = await getC(G2.me);
+ok(c.retro === true && (await call(G2, '/code', { sport: 'golf' })).s === 200, 'M11 after re-login·re-consent still legacy, not blocked');
+const g2n = await docCount(G2.me);
+await scheduledReminders(E);
+ok(!!(await getC(G2.me)) && (await docCount(G2.me)) === g2n, 'M11 cron keeps re-consented legacy member');
+// (d) 기존 회원 관리자 "거부": 가입 취소 아님, 기록 유지, 새 기록만 제한
+ok((await call(admin, '/admin/minors', { action: 'reject', id: G1.me, memo: '보호자 거부' })).s === 200 && !!(await getC(G1.me)) && (await docCount(G1.me)) >= g1n - 1, 'M11 legacy reject → not cancelled, data kept');
+ok((await call(G1, '/code', { sport: 'golf' })).s === 403 && (await call(G1, '/state')).s === 200, 'M11 legacy reject → write limited, read ok');
+// (e) 시행 후 가입 = 신규: 5일 지나면 취소 (가입 시각 기준)
+const G3 = { ip: '10.73.0.3' };
+await call(G3, '/auth/signup', { email: 'g3' + RUN + '@minor.local', password: PW, name: 'G3', space: 'academy', agree: { ...U14, gemail: 'g3' + ge } });
+G3.me = (await call(G3, '/me')).j.me;
+ok((await call(G3, '/me')).j.legacyMember === false, 'M11 post-start member not legacy');
+const g3c = await getC(G3.me); await setC(G3.me, { ...g3c, collectedAt: Date.now() - 6 * 864e5 });
+await scheduledReminders(E);
+ok(!(await getC(G3.me)) && (await q('SELECT 1 FROM users WHERE id=?', G3.me.slice(2))).length === 0, 'M11 post-start signup past 5 days cancelled');
+// (f) 가입 시각을 알 수 없으면 안전하게 기존 회원 (자동 삭제 없음)
+const G4 = { ip: '10.73.0.4' };
+await call(G4, '/auth/signup', { email: 'g4' + RUN + '@minor.local', password: PW, name: 'G4', space: 'academy', agree: { ...U14, gemail: 'g4' + ge } });
+G4.me = (await call(G4, '/me')).j.me;
+await setCreated(G4.me, 0); await setC(G4.me, { ...(await getC(G4.me)), collectedAt: Date.now() - 9 * 864e5 });
+await scheduledReminders(E);
+ok(!!(await getC(G4.me)), 'M11 unknown signup time → not auto-deleted');
+// (g) 기존 회원 전원 확인: 이번 실행 내내 기존 회원 중 자동 삭제된 사람 없음
+for (const L of [L1, L2, G1, G2]) ok((await q('SELECT 1 FROM users WHERE id=?', L.me.slice(2))).length === 1, 'M11 legacy account still exists ' + L.me);
 
 console.log(`\n보호자 동의 테스트 결과: 통과 ${pass} / 실패 ${failN}`);
 await dispose();
