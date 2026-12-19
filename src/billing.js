@@ -902,8 +902,9 @@ export function makeBilling(h) {
     }
     // 활동 회원: 최근 30일 안에 기록을 쓴 코치·선수 (근사값: 코치는 피드백·숙제·레슨·일정, 선수는 연습일지·레슨·라운드)
     const since = Date.now() - 30 * 864e5;
-    const activeCoaches = ((await env.DB.prepare("SELECT COUNT(DISTINCT coach) AS n FROM docs WHERE col IN ('feedback','homework','lessons','gclass') AND coach LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
-    const activePlayers = ((await env.DB.prepare("SELECT COUNT(DISTINCT player) AS n FROM docs WHERE col IN ('logs','lessons','rounds') AND player LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
+    // 쓴 사람만 셈: 선수가 쓴 레슨은 선수 활동, 코치가 쓴 레슨은 코치 활동 (상대방을 활동으로 세지 않음)
+    const activeCoaches = ((await env.DB.prepare("SELECT COUNT(DISTINCT coach) AS n FROM docs WHERE (col IN ('feedback','homework','gclass') OR (col='lessons' AND json_extract(data,'$.author')='coach')) AND coach LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
+    const activePlayers = ((await env.DB.prepare("SELECT COUNT(DISTINCT player) AS n FROM docs WHERE (col IN ('logs','rounds') OR (col='lessons' AND COALESCE(json_extract(data,'$.author'),'player')='player')) AND player LIKE 'u!_%' ESCAPE '!' AND updated>=?").bind(since).first()) || {}).n || 0;
     const block = (f) => ({
       signups: users.filter((u) => f(u.created)).length,
       trialStarts: tv.filter((t) => f(t.startedAt)).length,

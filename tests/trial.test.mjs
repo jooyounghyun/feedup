@@ -264,6 +264,59 @@ let C3, C6g;
   ok((await call(admin, '/admin/billing/growth?month=2020-01')).j.month_.signups === 0, 'T17 month filter');
 }
 
+/* T18. 초기 운영 상태(유료 운영 꺼짐) 그대로: 체험을 켠 뒤에도 기존 회원 권한이 줄지 않고, 지표는 정확히 기록 (2026-12-19 배포 전 점검) */
+{
+  await call(admin, '/admin/billing/enforce', { on: false });
+  await T({ action: 'config', enabled: true, days: 30, players: 20, pros: 4, existing: true, targets: { coach: true, academy: true }, features: { players: true, coachWrite: true } });
+  const G = async () => (await call(admin, '/admin/billing/growth')).j;
+  const g0 = await G();
+  // 기존 회원(체험 안 함): 선수 21명 이상도 계속 승인, 기록 작성 가능 → 체험을 켜도 아무것도 줄지 않음
+  const EX = await coachU('Existing');
+  await env.DB.prepare('UPDATE users SET created=? WHERE id=?').bind(Date.now() - 300 * 864e5, EX.me.slice(2)).run();
+  const PS = []; for (let i = 0; i < 22; i++) PS.push(await user('EP' + i));
+  let okAll = true; for (const p of PS) okAll = okAll && (await link(EX, p)).s === 200;
+  ok(okAll, 'T18 existing coach (no trial, enforce OFF) approves 22 players');
+  const be = await bill(EX);
+  ok(be.sub.state === 'none' && be.trial.canStart === true && be.trial.kind === 'coach', 'T18 existing member eligible (B), state unchanged');
+  ok((await fb(EX, PS[0], 't18a')).s === 200 && (await doc(EX, 'lessons', 'l' + RUN + 't18c', { author: 'coach', space: 'solo', playerId: PS[1].me, content: '코치 레슨' })).s !== 500, 'T18 existing coach writes');
+  // 기존 회원이 체험 시작: 이미 22명이어도 막히지 않고, 더 추가·작성 가능
+  ok((await call(EX, '/trial/start', { agree: true })).s === 200, 'T18 existing coach starts trial');
+  const more = await user('EP_more');
+  ok((await link(EX, more)).s === 200 && (await fb(EX, PS[1], 't18b')).s === 200, 'T18 trial with 23 players (> 20) still adds players and writes (enforce OFF)');
+  // 체험 종료 후에도 그대로 (유료 운영 꺼짐)
+  const d = await trialDoc('c_' + EX.me); await setTrial('c_' + EX.me, { ...d, start: addDays(today, -30), end: addDays(today, -1) });
+  const be2 = await bill(EX);
+  ok(be2.trial.mine.state === 'ended' && (await fb(EX, PS[2], 't18c')).s === 200 && (await link(EX, await user('EP_after'))).s === 200, 'T18 after trial end (enforce OFF): writes and adds players as before');
+  // 지표: 시작·종료·전환·활동 정확히 반영
+  const N = await coachU('MetricCoach'); const np = await user('MetricPlayer');
+  await call(N, '/trial/start', { agree: true }); await link(N, np);
+  await doc(np, 'lessons', 'l' + RUN + 'mp', { coachId: N.me, content: '선수 레슨', topics: [] });
+  const g1 = await G();
+  ok(g1.month_.trialStarts === g0.month_.trialStarts + 2 && g1.total.trialStarts === g0.total.trialStarts + 2, 'T18 trial starts +2 (' + g0.month_.trialStarts + '→' + g1.month_.trialStarts + ')');
+  ok(g1.trialNow === g0.trialNow + 1, 'T18 active trials +1 (one started, one ended)');
+  ok(g1.total.trialEnds === g0.total.trialEnds + 1, 'T18 trial ends +1');
+  ok(g1.month_.signups === g0.month_.signups + 26 && g1.total.signups === g0.total.signups + 27, 'T18 signups: this month +26 (existing member joined earlier), total +27 (' + (g1.month_.signups - g0.month_.signups) + ')');
+  const nRow = g1.duringTrial.list.find((x) => x.subject === 'c_' + N.me), eRow = g1.duringTrial.list.find((x) => x.subject === 'c_' + EX.me);
+  ok(nRow && nRow.players === 1 && nRow.lessons === 1 && nRow.state === 'active', 'T18 during-trial activity (new coach)');
+  ok(eRow && eRow.state === 'ended' && eRow.feedback === 0, 'T18 trial window excludes activity outside the window (' + JSON.stringify(eRow) + ')');
+  // 활동 회원: 선수가 쓴 레슨은 선수만, 코치 피드백은 코치만
+  const coachOnlyLesson = await coachU('LessonOnly'); const lp = await user('LP');
+  await link(coachOnlyLesson, lp);
+  const g2a = await G();
+  await doc(lp, 'lessons', 'l' + RUN + 'lp', { coachId: coachOnlyLesson.me, content: '선수가 쓴 레슨', topics: [] });
+  const g2 = await G();
+  ok(g2.activePlayers === g2a.activePlayers + 1 && g2.activeCoaches === g2a.activeCoaches, 'T18 player-written lesson counts the player only (coaches ' + g2a.activeCoaches + '→' + g2.activeCoaches + ')');
+  await fb(coachOnlyLesson, lp, 't18z');
+  ok((await G()).activeCoaches === g2.activeCoaches + 1, 'T18 coach feedback counts the coach');
+  // 전환: 관리자 승인(유료 운영 꺼짐 상태에서도) → 전환 +1, 전환율 계산
+  await call(admin, '/admin/billing/sub', { subject: 'c_' + N.me, action: 'approve', plan: 'c20m' });
+  await call(admin, '/admin/billing/payment', { subject: 'c_' + N.me, amount: 50000, method: 'transfer' });
+  const g3 = await G();
+  ok(g3.converted === g2.converted + 1 && g3.month_.conversions === g2.month_.conversions + 1 && g3.month_.revenue === g2.month_.revenue + 50000, 'T18 conversion and revenue counted with enforce OFF');
+  ok(g3.conversionRate === Math.round(g3.converted / g3.finished * 1000) / 10, 'T18 conversion rate = converted / finished (' + g3.conversionRate + '%)');
+  ok(!(await call(admin, '/admin/billing')).j.enforce, 'T18 enforce stays OFF');
+}
+
 console.log(`\n무료 체험 테스트 결과: 통과 ${pass} / 실패 ${failN}`);
 await dispose();
 process.exit(failN ? 1 : 0);
