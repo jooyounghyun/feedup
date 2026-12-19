@@ -52,7 +52,7 @@ const T = (b) => call(admin, '/admin/billing/trial', b);
   const paid = subView({ status: 'active', plan: 'c40m', start: today, end: addDays(today, 30) }, today);
   ok(withTrial(paid, tr, today).state === 'active' && withTrial(paid, tr, today).limit === 40, 'U4 paid plan takes priority over trial');
   ok(withTrial(subView({ status: 'suspended', plan: 'c20m', start: today, end: addDays(today, 30) }, today), tr, today).ok === false, 'U5 suspended account gets no trial');
-  ok(trialCfg({ days: 999, pros: 9, players: 0 }).days === 90 && trialCfg({ pros: 9 }).pros === 4 && trialCfg({ players: 0 }).players === 1 && trialCfg(null).enabled === false && trialCfg(null).days === 30, 'U6 config defaults (off, 30 days) and clamps');
+  ok(trialCfg({ days: 999, pros: 9, players: 0 }).days === 90 && trialCfg({ pros: 9 }).pros === 4 && trialCfg({ players: 0 }).players === 1 && trialCfg(null).enabled === false && trialCfg(null).days === 30 && trialCfg(null).existing === true && trialCfg({ existing: false }).existing === false, 'U6 config defaults (off, 30 days) and clamps');
 }
 
 const admin = await user('Admin', 'admin@test.local');
@@ -77,15 +77,15 @@ const OLD = await coachU('OldCoach'); // 체험을 켜기 전 가입한 기존 �
   const info = await call({}, '/trial/info');
   ok(info.j.enabled === true && info.j.players === 3, 'T2 public info reflects settings');
 }
-/* T3. 기존 회원: 기본은 대상 아님 → 관리자가 허용하면 대상 */
+/* T3. 기존 회원: 기본 대상(대표 결정 B안) → 관리자가 끄면 신규 가입자만 */
 {
   let b = await bill(OLD);
-  ok(b.trial.canStart === false && b.trial.why === 'existing', 'T3 member who joined before launch is not eligible by default');
+  ok((await T()).j.cfg.existing === true && b.trial.canStart === true, 'T3 member who joined before launch is eligible by default (B)');
+  await T({ action: 'config', existing: false });
+  b = await bill(OLD);
+  ok(b.trial.canStart === false && b.trial.why === 'existing', 'T3 admin can limit to new signups');
   ok((await call(OLD, '/trial/start', { agree: true })).s === 403, 'T3 server also refuses');
   await T({ action: 'config', existing: true });
-  b = await bill(OLD);
-  ok(b.trial.canStart === true, 'T3 eligible when admin allows existing members');
-  await T({ action: 'config', existing: false });
 }
 /* T4. 새 코치: 동의 없이 시작 불가 → 시작 → 체험 상태, 중복 시작 불가 */
 const C1 = await coachU('Coach1');

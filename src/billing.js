@@ -61,7 +61,7 @@ export const TRIAL_DEFAULT = {
   enabled: false, days: 30, players: 20, pros: ACADEMY_MAX_PROS,
   targets: { coach: true, academy: true },
   features: { players: true, coachWrite: true },
-  existing: false,            // 체험을 처음 켠 날(launchedAt) 이전 가입 회원도 대상인지 (기본: 아니요 → docs/trial-growth.md 의 기존 회원 적용 보고)
+  existing: true,             // 체험을 처음 켠 날(launchedAt) 이전 가입 회원도 대상인지 (대표 결정 2026-12-19: 기존 회원도 바로 포함, B안)
   launchedAt: null,
 };
 const clampInt = (v, lo, hi, d) => { const n = Math.floor(+v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
@@ -74,7 +74,7 @@ export function trialCfg(raw) {
     pros: clampInt(r.pros, 1, ACADEMY_MAX_PROS, D.pros),
     targets: { coach: r.targets ? r.targets.coach !== false : true, academy: r.targets ? r.targets.academy !== false : true },
     features: { players: r.features ? r.features.players !== false : true, coachWrite: r.features ? r.features.coachWrite !== false : true },
-    existing: !!r.existing,
+    existing: r.existing === undefined ? TRIAL_DEFAULT.existing : !!r.existing,
     launchedAt: typeof r.launchedAt === 'number' ? r.launchedAt : null,
     updatedAt: r.updatedAt || null, updatedBy: r.updatedBy || null,
   };
