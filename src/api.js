@@ -92,6 +92,11 @@ async function isActivePlayer(env, coach, player) {
   const l = await getDoc(env, 'links', coach + '__' + player);
   return !!(l && l.status === 'active' && (await linkSport(env, l)) === 'golf');
 }
+// PT 건강 관련 기록(통증·인바디·체형 사진): 별도 동의 등 처리 근거가 확정될 때까지 새로 쓰기·고치기를 멈춰요.
+// 이미 있는 기록은 그대로 두고 본인과 담당 트레이너가 계속 볼 수 있으며, 본인 삭제는 할 수 있어요. 다시 열 때는 PT_HEALTH_OPEN=1
+const PT_HEALTH_KINDS = ['pain', 'inbody', 'body'];
+const ptHealthOpen = (env) => env.PT_HEALTH_OPEN === '1';
+const PT_HEALTH_MSG = '통증·인바디·체형 사진의 새 기록은 개인정보 보호를 위해 잠시 멈췄어요. 이미 남긴 기록은 그대로 볼 수 있어요.';
 // PT 트레이너-회원 연결 (id: 트레이너__회원__pt, 예전 PT 연결은 접미사 없음)
 async function isActivePt(env, coach, player) {
   const l = await getDoc(env, 'links', coach + '__' + player + '__pt');
@@ -258,9 +263,13 @@ async function state(env, ME) {
   out.gclass = {};
   toMap(await rowsIn(env, 'gclass', 'coach', [ME]), out.gclass);
   toMap(await rowsIn(env, 'gclass', 'player', [ME, ...children]), out.gclass);
-  // PT: 나와 내 회원들의 기록 + 내가 만든 운동
+  // PT: 나와 내 PT 회원들의 기록 + 내가 만든 운동
+  // 골프로만 연결된 코치에게는 같은 회원의 PT 기록(통증·인바디·체형 사진 등)을 보내지 않아요
   out.ptdocs = {};
-  toMap(await rowsIn(env, 'ptdocs', 'player', [ME, ...players]), out.ptdocs);
+  const ptMembers = [];
+  for (const p of new Set(players)) if (await isActivePt(env, ME, p)) ptMembers.push(p);
+  toMap(await rowsIn(env, 'ptdocs', 'player', [ME, ...ptMembers]), out.ptdocs);
+  out.ptHealthOpen = ptHealthOpen(env);
   toMap(await rowsIn(env, 'ptdocs', 'owner', [ME]), out.ptdocs);
   // 코치 요금제·아카데미 소속 (코치나 아카데미 회원만)
   out.billing = await billing().billingState(env, ME, out.profiles[ME]);
@@ -504,6 +513,7 @@ async function write(env, ME, b) {
       }
       if (['session', 'class', 'fb', 'pkg'].includes(kind) && role !== 'trainer') return deny();
       if (cur && cur.author !== ME) return deny();
+      if (PT_HEALTH_KINDS.includes(kind) && !del && !ptHealthOpen(env)) return fail(PT_HEALTH_MSG, 403);
       // 트레이너가 쓰는 기록(수업·일정·피드백·회원권·인바디): 골프 코치 기록과 같은 이용권 규칙 (유료 운영 중에만 적용)
       if (role === 'trainer' && !del && !(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
       const pfx = 'pt/' + memberId + '/';

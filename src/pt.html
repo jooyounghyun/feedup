@@ -16,6 +16,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
+/* 건강 관련 새 기록(통증·인바디·체형 사진) 일시 중지: 추가 버튼만 숨기고 기존 기록은 그대로 보여요 */
+body.hclosed :is(.btn,.pill)[data-v="pain"],body.hclosed :is(.btn,.pill)[data-v="painany"],body.hclosed :is(.btn,.pill)[data-v="addInbody"],body.hclosed :is(.btn,.pill)[data-v="bodyadd"]{display:none}
 :root{--ink:#0B0B0C;--muted:#5B616E;--soft:#F2F4F7;--line:#E4E7EC;--line2:#EEF0F3;--acc:#1E5EFF;--acc2:#EEF3FF;--good:#12803F;--bad:#D4381C;--warn:#A0410A;--warn2:#FFF1E8;--paper:#FFFFFF}
 *{box-sizing:border-box}
 html,body{margin:0;background:#E9ECF0}
@@ -488,6 +490,7 @@ function vToday(){
       const desc=it.sets&&it.sets.length?it.sets.length+'세트 · '+it.sets.filter(s=>s.done).length+'세트 완료'+(Math.max(...it.sets.map(s=>+s.kg||0))?' · 최고 '+Math.max(...it.sets.map(s=>+s.kg||0))+'kg':''):esc(it.note||'');
       return '<div class="row"><button class="ck'+(dn?' on':'')+'" data-a="tick" data-v="'+i+'" aria-label="'+esc(e.name)+' 완료">'+CHECK+'</button><button style="flex:1;text-align:left" data-a="open" data-v="sets" data-i="'+i+'"><div class="nm">'+esc(e.name)+'</div><div class="ds">'+desc+'</div></button><span class="mut" style="font-size:18px">›</span></div>';}).join('')+'</div>';});
   h+='<div style="display:flex;gap:8px"><button class="btn ghost" data-a="open" data-v="library" data-i="today" style="flex:1">+ 운동 추가</button><button class="btn ghost" data-a="open" data-v="painany" style="flex:1;color:var(--bad);border-color:#F6C2B6">통증 기록</button></div>';
+  h+=hNote();
   const tr=myTrainers();
   if(!tr.length)h+='<p class="ds" style="text-align:center">트레이너와 연결하면 기록을 보내고 피드백을 받을 수 있어요. <button class="lnk" data-a="tab" data-v="me">연결하기</button></p>';
   else h+='<button class="btn" data-a="submit"'+(l&&l.submitted?' disabled':'')+'>'+(l&&l.submitted?'트레이너에게 제출했어요':'트레이너에게 제출')+'</button>';
@@ -546,7 +549,7 @@ function inbodyBlock(m,canAdd){
   if(canAdd)h+='<button class="btn" data-a="open" data-v="addInbody" data-i="'+m+'">+ 인바디 기록</button>';
   return h;
 }
-function vInbody(){return '<div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:22px;font-weight:900">인바디</span></div>'+inbodyBlock(ME,true)+'<h2>눈바디 <small>나와 트레이너만 봐요</small></h2>'+bodyBlock(ME);}
+function vInbody(){return '<div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:22px;font-weight:900">인바디</span></div>'+hNote()+inbodyBlock(ME,true)+'<h2>눈바디 <small>나와 트레이너만 봐요</small></h2>'+bodyBlock(ME);}
 
 /* ---------- 리포트 ---------- */
 function range(){const a=S.anchor;if(S.period==='week'){const s=monday(a);return [s,addD(s,6)];}const d=pd(a);const s=ymd(new Date(d.getFullYear(),d.getMonth(),1)),e=ymd(new Date(d.getFullYear(),d.getMonth()+1,0));return [s,e];}
@@ -586,6 +589,9 @@ function vReport(){
 
 /* ---------- 요금제 · 무료 체험 (골프 코치와 같은 요금제·체험 조건, 서버 src/billing.js) ----------
    문장 안에 날짜·숫자가 섞여 자동 번역이 어색해서, 영어는 여기서 직접 써요 (K(한국어, 영어)) */
+const HOPEN=()=>!!(Store.data&&Store.data.ptHealthOpen);
+const HMSG=()=>K('통증·인바디·체형 사진의 새 기록은 개인정보 보호를 위해 잠시 멈췄어요. 이미 남긴 기록은 그대로 볼 수 있어요.','New pain, InBody and body-photo records are paused to protect your privacy. Existing records stay viewable.');
+const hNote=()=>HOPEN()?'':'<p class="ds" style="margin:0">'+HMSG()+'</p>';
 const K=(ko,en)=>(window.FU_I18N&&FU_I18N.lang==='en')?en:ko;
 const PSUB_ST={trial:['무료 체험 중','Free trial'],none:['이용 중인 요금제 없음','No active plan'],requested:['신청함 · 관리자 확인 중','Requested · under review'],scheduled:['시작 예정','Scheduled'],active:['이용 중','Active'],expiring:['곧 만료','Expiring soon'],expired:['기간 만료','Expired'],suspended:['이용 중지','Suspended']};
 const pWon=n=>K((Number(n)||0).toLocaleString('ko-KR')+'원','KRW '+(Number(n)||0).toLocaleString('en-US'));
@@ -799,7 +805,7 @@ function ovAlerts(){
   fbsOf(ME).forEach(f=>items.push({t:f.updatedAt||0,h:n(f.type==='renew'?'재등록':'피드백',f.type==='renew'?'b-warn':'b-blue',esc(tName(f.author))+(f.type==='renew'?'의 안내':' 피드백'),esc(f.text),md(f.date),'data-a="go" data-v="'+(f.type==='renew'?'lessons':'today')+'" data-d="'+f.date+'"')}));
   sessionsOf(ME).slice(0,5).forEach(s=>items.push({t:s.updatedAt||0,h:n('수업','b-gray','수업 기록이 올라왔어요',esc(pName(s.author))+' · '+(s.parts||[]).join(', ')+(s.hw?'\n숙제: '+esc(s.hw.split('\n')[0]):''),md(s.date),'data-a="go" data-v="lessons"')}));
   const ib=inbodyOf(ME),last=ib[ib.length-1];
-  if(!last||last.date<addD(today(),-28))items.push({t:0,h:n('인바디','b-blue','인바디 측정할 때가 됐어요',last?'지난 측정 '+md(last.date)+' · 4주마다 재면 변화가 잘 보여요':'첫 인바디를 기록해 보세요','','data-a="go" data-v="inbody"')});
+  if(HOPEN()&&(!last||last.date<addD(today(),-28)))items.push({t:0,h:n('인바디','b-blue','인바디 측정할 때가 됐어요',last?'지난 측정 '+md(last.date)+' · 4주마다 재면 변화가 잘 보여요':'첫 인바디를 기록해 보세요','','data-a="go" data-v="inbody"')});
   items.sort((a,b)=>b.t-a.t);
   if(items.length){any=true;h+=items.map(x=>x.h).join('');}
   if(!any)h+='<div class="empty">아직 알림이 없어요.</div>';
@@ -810,6 +816,7 @@ function ovMember(o){
   let h=ebar(esc(pName(m)))+'<main>';
   h+='<div class="grid2" style="gap:8px"><button class="kpi" style="text-align:left" data-a="open" data-v="pkg" data-i="'+m+'"><div class="k">회원권 <span class="lnk" style="font-size:11.5px">설정</span></div><div class="v num">'+used+(p&&p.total?'<span style="font-size:15px;color:var(--muted)">/'+p.total+'</span>':'')+'</div><div class="d mut">'+(left!=null?'남은 '+left+'회':'회차 설정 안 됨')+'</div></button><div class="kpi"><div class="k">다음 수업</div><div style="font-size:16px;font-weight:800;margin-top:4px">'+(nc?md(nc.date)+' '+esc(nc.time||''):'없음')+'</div></div></div>';
   h+='<div class="grid2" style="gap:8px"><button class="btn" data-a="open" data-v="session" data-i="'+m+'">수업 기록 쓰기</button><button class="btn ghost" data-a="open" data-v="addclass" data-i="'+m+'">수업 잡기</button><button class="btn ghost" data-a="open" data-v="addInbody" data-i="'+m+'">인바디 기록</button><button class="btn ghost" data-a="open" data-v="renew" data-i="'+m+'">재등록 안내</button></div>';
+  h+=hNote();
   const pains=painsOf(m).slice(0,5);
   if(pains.length)h+='<h2>통증 기록</h2>'+pains.map(x=>'<div class="card pad" style="'+(x.seen?'':'border:1.5px solid var(--bad)')+'"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:14px" class="'+(x.seen?'':'bad')+'">'+esc(x.part)+' '+x.lv+'/10'+(x.feel?' · '+esc(x.feel):'')+'</b>'+(x.seen?'<span class="ds" style="margin:0">확인함</span>':'<button class="lnk" data-a="painseen" data-v="'+x.id+'">확인</button>')+'</div><div class="ds">'+md(x.date)+(x.ex?' · '+esc(x.ex)+' 중':'')+(x.memo?' · “'+esc(x.memo)+'”':'')+'</div></div>').join('');
   const L=logsOf(m).filter(l=>(l.items||[]).length).slice(0,o.more?30:5);
@@ -1087,6 +1094,7 @@ function minorDL(c){const t=c&&(c.collectedAt||c.at);if(!t)return '';const d=new
 function vMinorWait(){const c=Store.data.consents[ME]||{},rej=c.gstatus==='rejected';
   return '<div class="onb"><h1 class="logo">FeedUp.</h1>'+(rej?'<p><b>보호자 동의가 확인되지 않았어요</b></p><p class="muted">입력한 보호자 정보는 삭제했어요. 다시 가입하려면 고객센터로 문의해 주세요.</p>':'<p><b>보호자 동의를 기다리고 있어요</b></p><p class="muted">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 이용할 수 있어요. 확인 기한은 가입 신청일부터 5일'+(minorDL(c)?'('+minorDL(c)+'까지)':'')+'이에요. 기한 안에 확인되지 않거나 보호자가 동의하지 않으면 가입 신청이 취소되고, 입력한 회원·보호자 정보와 기록은 파기돼요.</p>')+'<p class="muted">문의: feedup@feedup.kr</p><button class="btn" data-a="minorcheck">확인됐는지 다시 보기</button> <button class="btn" data-a="logout">로그아웃</button></div>';}
 function render(){
+  document.body.classList.toggle('hclosed',!HOPEN());
   let ov=document.getElementById('ov');
   if(S.loading){app.innerHTML='<div class="onb" style="text-align:center;color:var(--muted)">불러오는 중…</div>';return;}
   if(!USER){location.replace('/');return;}
@@ -1160,6 +1168,7 @@ document.addEventListener('click',async e=>{
     case'more':top.more=true;render();break;
     case'go':S.ov=[];S.tab=v;if(el.dataset.d&&v==='today')S.date=el.dataset.d;render();window.scrollTo(0,0);break;
     case'open':{
+      if(['pain','painany','addInbody','bodyadd'].includes(v)&&!HOPEN()){toast(HMSG());break;}
       if(v==='sets')push({type:'sets',i:+i});
       else if(v==='pain')push({type:'pain',i:+i,st:{part:'',lv:0,feel:'',memo:'',exi:+i}});
       else if(v==='painany'){const l=logOf(ME,S.date),its=(l&&l.items)||[];let k=its.findIndex(x=>!isDone(x));push({type:'pain',i:null,st:{part:'',lv:0,feel:'',memo:'',exi:its.length?(k<0?0:k):-1}});}

@@ -63,6 +63,8 @@ ok((await call(X, '/docs', { op: 'set', col: 'links', id: LID, data: { status: '
 const gcode = (await call(G, '/code', { sport: 'golf' })).j.code;
 ok((await call(M, '/join', { code: gcode })).s === 409, 'P2 PT-only member cannot join golf coach');
 
+// P3·P4 는 건강 관련 기록(통증·인바디·체형 사진) 일시 중지 전에 쌓인 기존 기록을 재현하려고 잠시 열어 둬요 (P11 에서 닫음)
+E.PT_HEALTH_OPEN = '1';
 /* P3. 기록 권한: 회원(운동·식단·통증), 트레이너(수업·일정·피드백·회원권), 둘 다(인바디) */
 ok((await doc(M, id('log', 1), { memberId: M.me, date: '2026-12-19', items: [{ name: '스쿼트', sets: 3 }] })).s === 200, 'P3 member writes workout log');
 ok((await doc(M, id('meal', 1), { memberId: M.me, date: '2026-12-19', memo: '닭가슴살' })).s === 200, 'P3 member writes meal');
@@ -99,6 +101,30 @@ const bs = await call(M, '/upload/start', { type: 'video/mp4', size: 6 * 1024 * 
 ok(bs.s === 200 && bs.j.key.startsWith('pt/' + M.me + '/' + M.me + '/'), 'P4 big video upload (PT) start');
 ok((await call(X, '/upload/start', { type: 'video/mp4', size: 6 * 1024 * 1024, kind: 'pt', member: M.me })).s === 403, 'P4 stranger big upload for member refused');
 ok((await doc(T, id('session', 1), {}, 'delete')).s === 200 && (await raw(M, '/media/' + encodeURIComponent(uj.key))).status === 404, 'P4 deleting session removes its photo');
+
+/* P11. 건강 관련 기록 새 수집 일시 중지 (대표 지시 2026-12-20): 새로 쓰기·고치기 차단, 기존 기록 보존·열람, 삭제 가능 */
+delete E.PT_HEALTH_OPEN;
+{ const cnt = async () => ((await env.DB.prepare("SELECT COUNT(*) AS n FROM docs WHERE col='ptdocs' AND player=?").bind(M.me).first()) || {}).n;
+  const before = await cnt();
+  for (const [who, k] of [[M, 'pain'], [M, 'inbody'], [T, 'inbody'], [T, 'body'], [M, 'body']]) {
+    const r = await doc(who, id(k, 30), { memberId: M.me, date: '2026-12-20', part: '무릎', weight: 70, key: mj.key });
+    ok(r.s === 403 && /잠시 멈췄/.test(r.j.error || '') && !(await getDoc('ptdocs', id(k, 30))), 'P11 new ' + k + ' blocked (' + (who === M ? 'member' : 'trainer') + ')');
+  }
+  ok((await doc(M, id('pain', 1), { part: '무릎' })).s === 403 && (await getDoc('ptdocs', id('pain', 1))).part === '허리', 'P11 member cannot edit existing pain');
+  ok((await doc(T, id('inbody', 2), { weight: 50 })).s === 403 && (await getDoc('ptdocs', id('inbody', 2))).weight === 71, 'P11 trainer cannot edit existing inbody');
+  ok((await doc(T, id('pain', 1), {})).s === 200 && (await getDoc('ptdocs', id('pain', 1))).part === '허리', 'P11 trainer can still mark pain seen');
+  ok((await doc(M, id('log', 30), { memberId: M.me, date: '2026-12-20', items: [] })).s === 200 && (await doc(T, id('fb', 30), { memberId: M.me, date: '2026-12-20', memo: 'ok' })).s === 200, 'P11 non-health PT records still work');
+  const sM = (await call(M, '/state')).j, sT = (await call(T, '/state')).j, sX = (await call(X, '/state')).j.ptdocs || {};
+  const hk = [id('pain', 1), id('inbody', 1), id('inbody', 2), id('body', 1)];
+  ok(hk.every((k) => sM.ptdocs[k]) && sM.ptHealthOpen === false, 'P11 member still sees existing health records, app told collection is paused');
+  ok(hk.every((k) => sT.ptdocs[k]), 'P11 PT trainer still sees existing health records');
+  ok(hk.every((k) => !sX[k]), 'P11 stranger sees no health records');
+  ok((await cnt()) === before + 2, 'P11 blocked attempts deleted nothing (' + before + ' → ' + (await cnt()) + ')');
+  ok((await doc(T, id('inbody', 1), {}, 'delete')).s === 403 && (await doc(M, id('inbody', 1), {}, 'delete')).s === 200 && !(await getDoc('ptdocs', id('inbody', 1))), 'P11 member can delete own inbody, trainer cannot');
+  E.PT_HEALTH_OPEN = '1';
+  ok((await doc(M, id('pain', 31), { memberId: M.me, date: '2026-12-20', part: '무릎' })).s === 200 && (await call(M, '/state')).j.ptHealthOpen === true, 'P11 PT_HEALTH_OPEN=1 reopens (after legal basis)');
+  await doc(M, id('pain', 31), {}, 'delete');
+  delete E.PT_HEALTH_OPEN; }
 
 /* P5. 연결 해제 → 트레이너 권한 사라짐, 회원 기록은 유지 */
 ok((await call(M, '/docs', { op: 'delete', col: 'links', id: LID })).s === 200, 'P5 member unlinks trainer');
@@ -148,6 +174,21 @@ ok((await call(GT, '/state')).j.billing.used === 3, 'P9 plan usage counts golf p
   for (const x of ls) ok((await call(GT, '/docs', { op: 'set', col: 'links', id: x, data: { status: 'active' } })).s === 200, 'P9 approve dual member ' + (x.endsWith('__pt') ? '(PT)' : '(golf)'));
   ok((await env.DB.prepare("SELECT COUNT(*) AS n FROM docs WHERE col='links' AND coach=? AND player=? AND json_extract(data,'$.status')='active'").bind(GT.me, DU.me).first()).n === 2, 'P9 both links active');
   ok((await call(GT, '/state')).j.billing.used === 4, 'P9 same member in golf and PT counted once'); }
+
+/* P12. 접근 범위: 골프로만 연결된 코치는 같은 회원의 PT 기록(통증·체형 사진 등)을 받지 못해요 */
+{ const GO = await user('GolfOnlyCoach'), PT3 = await user('Trainer3', 'pt'), DM = await user('DualMember');
+  ok((await call(A, '/admin/sports', { id: DM.me, sports: ['golf', 'pt'] })).s === 200, 'P12 member with golf+PT');
+  await joinTo(DM, (await call(GO, '/code', { sport: 'golf' })).j.code); await joinTo(DM, (await call(PT3, '/code', { sport: 'pt' })).j.code);
+  ok((await approve(GO, DM)).s === 200 && (await approve(PT3, DM)).s === 200, 'P12 golf coach and PT trainer both linked');
+  E.PT_HEALTH_OPEN = '1'; // 중지 전에 남은 기록 재현
+  const ph = await raw(DM, '/ptmedia', { method: 'POST', body: PNG, type: 'image/png' }), pj = await ph.json();
+  ok((await doc(DM, id('pain', 40), { memberId: DM.me, date: '2026-12-18', part: '어깨' })).s === 200 && (await doc(DM, id('body', 40), { memberId: DM.me, date: '2026-12-18', key: pj.key })).s === 200 && (await doc(DM, id('log', 40), { memberId: DM.me, date: '2026-12-18', items: [] })).s === 200, 'P12 setup: existing PT records');
+  delete E.PT_HEALTH_OPEN;
+  const of = (st) => Object.values((st && st.ptdocs) || {}).filter((x) => x.memberId === DM.me).map((x) => x.kind).sort().join(',');
+  const sg = (await call(GO, '/state')).j;
+  ok(of(sg) === '' && sg.profiles && sg.profiles[DM.me], 'P12 golf-only coach: no PT records of the member (still sees golf member)');
+  ok(of((await call(PT3, '/state')).j) === 'body,log,pain' && of((await call(DM, '/state')).j) === 'body,log,pain', 'P12 PT trainer and member see PT records');
+  ok((await raw(GO, '/media/' + encodeURIComponent(pj.key))).status === 403 && (await raw(PT3, '/media/' + encodeURIComponent(pj.key))).status === 200 && (await raw(DM, '/media/' + encodeURIComponent(pj.key))).status === 200, 'P12 body photo: golf coach 403, PT trainer and member 200'); }
 
 /* P10. 유료 운영 켬: PT 에도 골프와 같은 인원·기록 규칙 */
 ok((await call(A, '/admin/billing/enforce', { on: true })).s === 200, 'P10 enforce ON');
