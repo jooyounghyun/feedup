@@ -372,6 +372,12 @@ function minorMail(m){const g=m.guardian||{};const sub='[Feedup] 자녀 회원�
     '동의하시면 이 메일에 "동의합니다"와 보호자 성함을 적어 회신해 주세요. 동의하지 않으시면 "동의하지 않습니다"라고 회신해 주세요.\n'+
     (m.retro?'동의하지 않으시면 회신으로 알려 주신 보호자 정보는 파기되고, 동의가 확인될 때까지 회원의 새 기록 작성·수정이 제한됩니다. 기존 기록은 일괄 삭제하지 않으며, 열람과 탈퇴는 할 수 있습니다.':(m.deadline?dtm(m.deadline)+'(':'')+'개인정보 수집일부터 '+(MN.deadlineDays||5)+'일'+(m.deadline?')':'')+'까지 동의가 확인되지 않거나 동의하지 않으시면 가입 신청이 취소되고, 수집한 회원과 보호자의 개인정보는 파기됩니다.')+'\n\n감사합니다.\nFeedup 고객센터 feedup@feedup.kr';
   return 'mailto:'+encodeURIComponent(g.email||'')+'?subject='+encodeURIComponent(sub)+'&body='+encodeURIComponent(body);}
+// 건강정보(통증·인바디·비포·애프터 사진) 별도 동의에 대한 법정대리인 확인 안내 메일
+function healthMail(m){const g=m.guardian||{},sub='[Feedup] 자녀의 PT 건강정보 처리에 대한 보호자 동의 요청';
+  const body='안녕하세요, Feedup입니다.\n\n만 14세 미만 회원('+(m.name||'이름 미입력')+', 가입 이메일 '+m.email+')이 PT 건강정보 기능(통증·컨디션 기록, 인바디 수치, 비포·애프터 사진) 이용에 동의했습니다. 만 14세 미만 아동의 건강정보는 법정대리인의 동의가 확인되어야 수집합니다.\n\n'+
+    '- 수집 항목: 통증·컨디션 기록(부위, 강도, 느낌, 메모), 인바디 측정 수치, 비포·애프터 사진\n- 이용 목적: 회원 본인의 몸 상태 기록·비교, 회원이 공유를 고른 항목에 한해 담당 PT 트레이너의 수업 참고\n- 열람 범위: 기본은 회원 본인만, 공유를 고른 항목만 연결된 담당 트레이너\n- 보유 기간: 회원이 삭제하거나 동의 철회 시 삭제를 고를 때, 또는 탈퇴 시까지\n- 자세한 내용: https://feedup.kr/terms\n\n'+
+    '동의하시면 이 메일에 "건강정보 처리에 동의합니다"와 보호자 성함을 적어 회신해 주세요. 동의하지 않으시면 "동의하지 않습니다"라고 회신해 주세요. 동의하지 않으셔도 다른 기능과 기존 기록은 그대로 유지되며, 건강정보만 새로 수집하지 않습니다.\n\n감사합니다.\nFeedup 고객센터 feedup@feedup.kr';
+  return 'mailto:'+encodeURIComponent(g.email||'')+'?subject='+encodeURIComponent(sub)+'&body='+encodeURIComponent(body);}
 function renderMinors(){
   const box=$('#minorbox'),L=MN.minors||[],DL=MN.deadlineDays||5,day=t=>t?Math.floor((Date.now()-t)/864e5):0;
   const ST={pending:'확인 대기',confirmed:'동의 확인',rejected:'거부·미확인',legacy:'기존 회원 · 확인 기록 없음'};
@@ -380,7 +386,7 @@ function renderMinors(){
     const st=(ST[m.status]||m.status)+(m.retro&&m.status!=='legacy'?' (기존 회원)':'');
     let h='<tr'+(over?' style="background:#fff4f2"':'')+'><td><div class="nm">'+esc(m.name||'(이름 없음)')+'</div><div class="em">'+esc(m.email)+'</div></td>'+
       '<td><span class="r '+(m.status==='confirmed'?'parent':'')+'">'+esc(st)+'</span>'+(m.restricted?'<div class="em">새 기록 작성 제한 중</div>':m.retro&&m.status!=='confirmed'?'<div class="em">별도 확인 대상 · 이용 유지 (기한·자동 취소 없음)</div>':'')+(m.greconfirm?'<div class="em"><b>새 약관 버전 보호자 재확인 필요</b></div>':'')+(m.gchangeReq?'<div class="em">보호자 변경 요청: '+esc(m.gchangeReq.name||'')+' '+esc(m.gchangeReq.email||'')+' (확인 전까지 기존 보호자 유지)</div>':'')+
-        (m.gconfirm?'<div class="em">확인 '+dtm(m.gconfirm.at)+' · '+(m.gconfirm.method==='phone'?'전화':'이메일 회신')+'</div>':'')+(m.grejectAt?'<div class="em">'+ymd(m.grejectAt)+'</div>':'')+'</td>'+
+        (m.health?'<div class="em"><b>건강정보 동의: '+esc({guardian_pending:'보호자 확인 대기',active:'보호자 확인됨',guardian_rejected:'보호자 미확인',withdrawn:'철회'}[m.health.status]||m.health.status)+'</b>'+(m.health.status==='guardian_pending'&&m.health.reqAt?' · 요청 '+dtm(m.health.reqAt):'')+'</div>':'')+(m.gconfirm?'<div class="em">확인 '+dtm(m.gconfirm.at)+' · '+(m.gconfirm.method==='phone'?'전화':'이메일 회신')+'</div>':'')+(m.grejectAt?'<div class="em">'+ymd(m.grejectAt)+'</div>':'')+'</td>'+
       '<td>'+(g.email||g.phone?'<div class="nm">'+esc(g.name||'')+'</div><div class="em">'+esc(g.email||g.phone)+'</div>':'<span class="muted">–</span>')+'</td>'+
       '<td class="n">'+(m.greqAt?ymd(m.greqAt)+'<div class="em"'+(over?' style="color:#c0392b;font-weight:700"':'')+'>'+d+'일 경과'+(m.deadline?(over?' · 기한 지남(다음 정기 처리 때 취소·파기)':' · 기한 '+dtm(m.deadline)):'')+'</div>':'')+
         (m.mailSent?'<div class="em">안내 발송 '+dtm(m.mailSent.sentAt)+'</div>':m.status==='pending'?'<div class="em">안내 발송 기록 없음</div>':'')+'</td>'+
@@ -388,13 +394,16 @@ function renderMinors(){
         ((m.status==='pending'||m.status==='legacy')&&(g.email||g.phone)?'<button class="hbtn dark" data-mo="confirm" data-id="'+esc(m.id)+'">동의 확인</button> ':'')+
         (m.status==='pending'||m.status==='legacy'?'<button class="hbtn" data-mo="reject" data-id="'+esc(m.id)+'">거부·미확인</button> ':'')+
         (!m.retro&&(m.status==='pending'||m.status==='rejected')?'<button class="hbtn" data-mo="delete" data-id="'+esc(m.id)+'">가입 취소</button> ':'')+
+        (m.health&&m.health.status==='guardian_pending'?(g.email?'<a class="hbtn" href="'+esc(healthMail(m))+'">건강정보 안내 메일</a> ':'')+'<button class="hbtn dark" data-mo="hconfirm" data-id="'+esc(m.id)+'">건강정보 동의 확인</button> <button class="hbtn" data-mo="hreject" data-id="'+esc(m.id)+'">건강정보 미확인</button> ':'')+
         (m.events&&m.events.length?'<button class="hbtn" data-mo="log" data-id="'+esc(m.id)+'">증빙 '+m.events.length+'</button>':'')+'</td></tr>';
     if(op){const k=mopen.k;h+='<tr><td colspan="5" style="white-space:normal;background:#fafafa"><div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:13px">';
       if(k==='mailsent')h+='<b>안내 메일 발송 기록</b><label>발송 일시(한국) <input id="mf_sentAt" type="datetime-local" value="'+kstNow()+'" style="'+inp+'"></label><label>보낸 주소 <input id="mf_from" value="feedup@feedup.kr" style="'+inp+'"></label><label>보낸 메일 위치 <input id="mf_ref" placeholder="예: 보낸편지함, 제목" style="'+inp+';width:220px"></label><label>내부 메모 <input id="mf_memo" style="'+inp+'"></label>';
       else if(k==='confirm')h+='<b>보호자 동의 확인</b><label>방법 <select id="mf_method" style="'+inp+'"><option value="email">이메일 회신</option><option value="phone">전화</option></select></label><label>회신 받은(통화) 일시(한국) <input id="mf_replyAt" type="datetime-local" value="'+kstNow()+'" style="'+inp+'"></label><label>회신 보낸 주소 <input id="mf_replyFrom" value="'+esc(g.email||'')+'" style="'+inp+';width:200px"></label><label>원본 메일 보관 위치 <input id="mf_ref" placeholder="예: feedup@feedup.kr 받은편지함 \'Re: [Feedup] 자녀…\'" style="'+inp+';width:280px"></label><label>내부 메모 <input id="mf_memo" style="'+inp+'"></label>';
       else if(k==='reject')h+='<b>거부·미확인 처리</b> <span class="muted">'+(m.retro?'기존 회원은 보호자가 명시적으로 동의하지 않는다고 알린 경우에만 눌러 주세요. 보호자 이름·연락처가 파기되고(증빙에는 일시·방법만 남음) 동의가 확인될 때까지 새 기록 작성·수정이 제한돼요(보호자 정보를 다시 내도 유지). 조회·탈퇴는 가능하고 기록은 지우지 않아요. 단순 미회신은 확인 대상으로 두세요.':'신규 가입 신청이 바로 취소되고, 회원·보호자 개인정보와 기록·증빙이 모두 파기돼요. 되돌릴 수 없어요.')+'</span><label>내부 메모 <input id="mf_memo" style="'+inp+'"></label>';
+      else if(k==='hconfirm')h+='<b>건강정보 보호자 동의 확인</b><label>방법 <select id="mf_method" style="'+inp+'"><option value="email">이메일 회신</option><option value="phone">전화</option></select></label><label>회신 받은(통화) 일시(한국) <input id="mf_replyAt" type="datetime-local" value="'+kstNow()+'" style="'+inp+'"></label><label>회신 보낸 주소 <input id="mf_replyFrom" value="'+esc(g.email||'')+'" style="'+inp+';width:200px"></label><label>원본 메일 보관 위치 <input id="mf_ref" placeholder="예: 받은편지함 \'Re: [Feedup] 자녀의 PT 건강정보…\'" style="'+inp+';width:280px"></label><label>내부 메모 <input id="mf_memo" style="'+inp+'"></label>';
+      else if(k==='hreject')h+='<b>건강정보 미확인 처리</b> <span class="muted">보호자가 건강정보 처리에 동의하지 않았을 때 눌러요. 건강정보 기능만 쓸 수 없게 되고 공유는 모두 꺼져요. 계정과 다른 기록, 이미 있는 기록은 지우지 않아요.</span><label>내부 메모 <input id="mf_memo" style="'+inp+'"></label>';
       else if(k==='delete')h+='<b>가입 취소</b> <span class="muted">신규 가입 신청의 계정과 기록을 모두 지워요. 되돌릴 수 없어요. 기한('+DL+'일)이 지난 미확인 건은 매일 정기 처리 때 자동으로 취소·파기돼요.</span>';
-      else if(k==='log')h+='<b>증빙 기록</b><div style="width:100%">'+(m.events||[]).map(e=>'<div class="em">'+dtm(e.at)+' · '+esc({mailsent:'안내 발송',confirm:'동의 확인',reject:'거부·미확인'}[e.what]||e.what)+' · 처리 '+esc(e.by||'')+(e.sentAt?' · 발송 '+dtm(e.sentAt):'')+(e.to?' → '+esc(e.to):'')+(e.replyAt?' · '+(e.method==='phone'?'통화 ':'회신 ')+dtm(e.replyAt):'')+(e.replyFrom?' ← '+esc(e.replyFrom)+(e.matches===false?' (보호자 이메일과 다름)':''):'')+(e.ref?' · 보관: '+esc(e.ref):'')+(e.memo?' · 메모: '+esc(e.memo):'')+'</div>').join('')+'</div>';
+      else if(k==='log')h+='<b>증빙 기록</b><div style="width:100%">'+(m.events||[]).map(e=>'<div class="em">'+dtm(e.at)+' · '+esc({mailsent:'안내 발송',confirm:'동의 확인',reject:'거부·미확인',hconfirm:'건강정보 동의 확인',hreject:'건강정보 미확인'}[e.what]||e.what)+' · 처리 '+esc(e.by||'')+(e.sentAt?' · 발송 '+dtm(e.sentAt):'')+(e.to?' → '+esc(e.to):'')+(e.replyAt?' · '+(e.method==='phone'?'통화 ':'회신 ')+dtm(e.replyAt):'')+(e.replyFrom?' ← '+esc(e.replyFrom)+(e.matches===false?' (보호자 이메일과 다름)':''):'')+(e.ref?' · 보관: '+esc(e.ref):'')+(e.memo?' · 메모: '+esc(e.memo):'')+'</div>').join('')+'</div>';
       h+=(k!=='log'?'<button class="hbtn dark" data-mgo="'+k+'" data-id="'+esc(m.id)+'">저장</button>':'')+' <button class="hbtn" data-mo="close">닫기</button></div></td></tr>';}
     return h;};
   const pend=L.filter(m=>m.status==='pending'&&!m.retro).length,leg=L.filter(m=>m.retro&&m.status!=='confirmed'&&m.status!=='rejected').length,lim=L.filter(m=>m.restricted).length;
@@ -410,7 +419,8 @@ document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-mgo]');if(!el)return;
   const a=el.dataset.mgo,v=k=>{const x=$('#mf_'+k);return x?x.value.trim():undefined;},b={action:a,id:el.dataset.id,memo:v('memo')};
   if(a==='mailsent')Object.assign(b,{sentAt:v('sentAt'),from:v('from'),ref:v('ref')});
-  if(a==='confirm')Object.assign(b,{method:v('method'),replyAt:v('replyAt'),replyFrom:v('replyFrom'),ref:v('ref')});
+  if(a==='hreject'&&!confirm('건강정보 보호자 미확인으로 처리할까요?\n건강정보 기능만 쓸 수 없게 되고, 계정과 기존 기록은 그대로 유지돼요.'))return;
+  if(a==='confirm'||a==='hconfirm')Object.assign(b,{method:v('method'),replyAt:v('replyAt'),replyFrom:v('replyFrom'),ref:v('ref')});
   if(a==='reject'){const mm=(MN.minors||[]).find(x=>x.id===el.dataset.id)||{};if(!confirm(mm.retro?'보호자가 명시적으로 동의하지 않는다고 알렸나요?\n기존 회원의 보호자 이름·연락처가 파기되고, 동의가 확인될 때까지 새 기록 작성·수정이 제한돼요. 조회·탈퇴는 가능하고 기록은 지우지 않아요.':'보호자 동의 거부로 처리할까요?\n신규 가입 신청이 바로 취소되고 개인정보와 기록이 모두 파기돼요. 되돌릴 수 없어요.'))return;}
   if(a==='delete'&&!confirm('이 신규 가입 신청의 계정과 기록을 모두 삭제할까요?\n되돌릴 수 없어요.'))return;
   el.disabled=true;

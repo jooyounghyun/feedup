@@ -92,11 +92,70 @@ async function isActivePlayer(env, coach, player) {
   const l = await getDoc(env, 'links', coach + '__' + player);
   return !!(l && l.status === 'active' && (await linkSport(env, l)) === 'golf');
 }
-// PT 건강 관련 기록(통증·인바디·체형 사진): 별도 동의 등 처리 근거가 확정될 때까지 새로 쓰기·고치기를 멈춰요.
-// 이미 있는 기록은 그대로 두고 본인과 담당 트레이너가 계속 볼 수 있으며, 본인 삭제는 할 수 있어요. 다시 열 때는 PT_HEALTH_OPEN=1
-const PT_HEALTH_KINDS = ['pain', 'inbody', 'body'];
-const ptHealthOpen = (env) => env.PT_HEALTH_OPEN === '1';
-const PT_HEALTH_MSG = '통증·인바디·체형 사진의 새 기록은 개인정보 보호를 위해 잠시 멈췄어요. 이미 남긴 기록은 그대로 볼 수 있어요.';
+/* ---------------- PT 건강정보 (통증·컨디션, 인바디, 비포·애프터 사진) ---------------- */
+// 대표 확정 정책(2026-12-20): 가입 때 받지 않고 건강정보 기능을 처음 쓸 때 별도 동의를 한 번 받아요(hconsent/<회원ID>).
+// 동의 범위 안에서 자유롭게 등록·수정·삭제. 기본 열람은 본인만, 회원이 공유에 동의한 항목만 연결된 담당 PT 트레이너가 열람.
+// 공유를 끄거나 연결이 끊기면 그 즉시 서버가 막아요(매 요청마다 확인). 기존 기록은 지우지 않고, 기존 회원 동의는 자동으로 만들지 않아요.
+// 만 14세 미만은 법정대리인 확인(관리자 hconfirm) 전까지 대기. 트레이너 열람은 접근기록(hlog)에 하루 단위로 남기고 1년 보관해요.
+const HEALTH_KINDS = ['pain', 'inbody', 'body'];
+const HEALTH_VERSION = 'h1-2026-12';
+const HLOG_KEEP_DAYS = 365;
+const HC_MSG = '건강정보(통증·인바디·비포·애프터 사진)는 별도 동의 후에 기록할 수 있어요.';
+const HC_WAIT_MSG = '보호자(법정대리인) 동의를 확인하고 있어요. 확인되면 건강정보를 기록할 수 있어요.';
+const HS_MSG = '회원이 이 항목을 담당 트레이너에게 공유하지 않았어요.';
+const healthOk = (h) => !!(h && h.status === 'active');
+const healthShared = (h, kind) => healthOk(h) && !!(h.share && h.share[kind] === true);
+const shareOf = (h) => Object.fromEntries(HEALTH_KINDS.map((k) => [k, healthShared(h, k)]));
+const cleanShare = (x) => Object.fromEntries(HEALTH_KINDS.map((k) => [k, !!(x && x[k] === true)]));
+// 하루 단위 열람 기록: 누가(트레이너) 누구의(회원) 무엇을 몇 번 봤는지. 내용은 남기지 않아요
+async function healthLog(env, trainer, member, kinds, via) {
+  const now = Date.now(), day = new Date(now + 9 * 3600e3).toISOString().slice(0, 10);
+  const id = 'hl_' + day.replace(/-/g, '') + '_' + trainer + '_' + member;
+  const k = [...new Set(kinds)].sort();
+  await env.DB.prepare(
+    "INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES('hlog',?1,NULL,?2,?3,?4,?5) " +
+    "ON CONFLICT(col,id) DO UPDATE SET data=json_set(data,'$.n',json_extract(data,'$.n')+1,'$.last',?5,'$.kinds',?6," + "'$.via',?7), updated=?5"
+  ).bind(id, member, trainer, JSON.stringify({ trainer, member, day, n: 1, first: now, last: now, kinds: k, via }), now, JSON.stringify(k), via).run();
+}
+// 회원의 건강정보 사진인지 (비포·애프터 사진이나 건강 기록에 붙은 파일)
+async function healthMediaKind(env, member, key) {
+  const r = await env.DB.prepare("SELECT json_extract(data,'$.kind') AS k FROM docs WHERE col='ptdocs' AND player=? AND json_extract(data,'$.kind') IN ('pain','inbody','body') AND instr(data, ?) > 0 LIMIT 1").bind(member, JSON.stringify(key)).first();
+  return r ? r.k : null;
+}
+async function healthConsent(env, ME, b, user) {
+  const prev = await getDoc(env, 'hconsent', ME);
+  const now = Date.now(), act = b && b.action;
+  const hist = (h, ev) => [...((h && h.history) || []), { ...ev, at: now }].slice(-100);
+  let next;
+  if (act === 'agree') {
+    if (!b.agree) return fail('건강정보 수집·이용에 동의해 주세요.');
+    if (prev && (prev.status === 'active' || prev.status === 'guardian_pending')) return fail('이미 동의했어요.');
+    const c = await getDoc(env, 'consents', ME);
+    const minor = !!(c && c.age14 === false);
+    const share = cleanShare(b.share);
+    next = { version: HEALTH_VERSION, status: minor ? 'guardian_pending' : 'active', minor, agreedAt: now, share, items: HEALTH_KINDS, greqAt: minor ? now : undefined };
+    next.history = hist(prev, { what: 'agree', version: HEALTH_VERSION, share, minor });
+  } else if (act === 'share') {
+    if (!prev || !['active', 'guardian_pending'].includes(prev.status)) return fail(HC_MSG, 403);
+    const share = cleanShare(b.share);
+    next = { ...prev, share, history: hist(prev, { what: 'share', share }) };
+  } else if (act === 'withdraw') {
+    if (!prev || prev.status === 'withdrawn') return fail('철회할 동의가 없어요.');
+    const purge = !!b.purge;
+    next = { ...prev, status: 'withdrawn', share: cleanShare({}), withdrawnAt: now, history: hist(prev, { what: 'withdraw', purge }) };
+    if (purge) {
+      const rows = (await env.DB.prepare("SELECT id, data FROM docs WHERE col='ptdocs' AND player=? AND json_extract(data,'$.kind') IN ('pain','inbody','body')").bind(ME).all()).results || [];
+      const pfx = 'pt/' + ME + '/';
+      const keys = rows.flatMap((r) => { const d = JSON.parse(r.data); return [d.key, ...(Array.isArray(d.media) ? d.media.map((x) => x && x.key) : [])]; }).filter((k) => typeof k === 'string' && k.startsWith(pfx));
+      await removeMedia(env, keys);
+      for (const r of rows) await delDoc(env, 'ptdocs', r.id);
+      next.purged = { at: now, n: rows.length };
+    }
+  } else return fail('지원하지 않는 작업이에요.');
+  Object.keys(next).forEach((k) => next[k] === undefined && delete next[k]);
+  await putDoc(env, 'hconsent', ME, next, { owner: ME });
+  return J({ ok: true, hconsent: next });
+}
 // PT 트레이너-회원 연결 (id: 트레이너__회원__pt, 예전 PT 연결은 접미사 없음)
 async function isActivePt(env, coach, player) {
   const l = await getDoc(env, 'links', coach + '__' + player + '__pt');
@@ -268,8 +327,23 @@ async function state(env, ME) {
   out.ptdocs = {};
   const ptMembers = [];
   for (const p of new Set(players)) if (await isActivePt(env, ME, p)) ptMembers.push(p);
-  toMap(await rowsIn(env, 'ptdocs', 'player', [ME, ...ptMembers]), out.ptdocs);
-  out.ptHealthOpen = ptHealthOpen(env);
+  toMap(await rowsIn(env, 'ptdocs', 'player', [ME]), out.ptdocs);
+  // 회원 건강정보는 회원이 공유한 항목만, 연결된 담당 PT 트레이너에게만 보내요. 보낸 날은 접근기록(hlog)에 남겨요
+  const hc = {}; toMap(await rowsIn(env, 'hconsent', 'owner', ptMembers), hc);
+  out.hshare = {};
+  const seen = {};
+  for (const r of await rowsIn(env, 'ptdocs', 'player', ptMembers)) {
+    const d = JSON.parse(r.data);
+    if (HEALTH_KINDS.includes(d.kind)) { if (!healthShared(hc[d.memberId], d.kind)) continue; (seen[d.memberId] = seen[d.memberId] || []).push(d.kind); }
+    out.ptdocs[r.id] = d;
+  }
+  for (const m of ptMembers) out.hshare[m] = shareOf(hc[m]);
+  for (const m of Object.keys(seen)) await healthLog(env, ME, m, seen[m], 'records');
+  // 내 건강정보 동의·공유 상태와 내 기록을 본 트레이너 접근기록(최근 90일)
+  const mh = await getDoc(env, 'hconsent', ME);
+  out.hconsent = mh ? { version: mh.version, status: mh.status, minor: !!mh.minor, agreedAt: mh.agreedAt || null, share: cleanShare(mh.share), withdrawnAt: mh.withdrawnAt || null, gconfirm: mh.gconfirm ? { at: mh.gconfirm.at } : null, history: (mh.history || []).slice(-20) } : null;
+  const since = Date.now() - 90 * 864e5;
+  out.hlog = ((await env.DB.prepare("SELECT data FROM docs WHERE col='hlog' AND player=? AND updated>=? ORDER BY updated DESC LIMIT 60").bind(ME, since).all()).results || []).map((r) => { const d = JSON.parse(r.data); return { trainer: d.trainer, day: d.day, n: d.n, kinds: d.kinds, last: d.last }; });
   toMap(await rowsIn(env, 'ptdocs', 'owner', [ME]), out.ptdocs);
   // 코치 요금제·아카데미 소속 (코치나 아카데미 회원만)
   out.billing = await billing().billingState(env, ME, out.profiles[ME]);
@@ -506,14 +580,22 @@ async function write(env, ME, b) {
       if (memberId === ME) role = 'member';
       else if (memberId && (await isActivePt(env, ME, memberId))) role = 'trainer';
       if (!role) return deny();
+      const health = HEALTH_KINDS.includes(kind);
+      if (health) {
+        // 건강정보: 회원은 동의(만 14세 미만은 보호자 확인)가 있어야 쓰고 고쳐요. 자기 건강 기록은 누가 썼든 언제든 지울 수 있어요(동의 철회 후 포함)
+        // 트레이너는 회원이 그 항목을 공유한 동안만 쓰고·고치고·확인 표시하고·자기가 쓴 기록을 지울 수 있어요
+        const hc = await getDoc(env, 'hconsent', memberId);
+        if (role === 'member') {
+          if (!del && !healthOk(hc)) return fail(hc && hc.status === 'guardian_pending' ? HC_WAIT_MSG : HC_MSG, 403);
+        } else if (!healthShared(hc, kind)) return fail(HS_MSG, 403);
+      }
       if (['log', 'meal', 'pain'].includes(kind) && role !== 'member') {
         // 트레이너는 회원 통증을 '확인함'으로만 바꿀 수 있어요
         if (kind === 'pain' && cur && !del) { await putDoc(env, col, id, { ...cur, seen: true }, { player: memberId }); return J({ ok: true }); }
         return deny();
       }
       if (['session', 'class', 'fb', 'pkg'].includes(kind) && role !== 'trainer') return deny();
-      if (cur && cur.author !== ME) return deny();
-      if (PT_HEALTH_KINDS.includes(kind) && !del && !ptHealthOpen(env)) return fail(PT_HEALTH_MSG, 403);
+      if (cur && cur.author !== ME && !(health && del && role === 'member')) return deny();
       // 트레이너가 쓰는 기록(수업·일정·피드백·회원권·인바디): 골프 코치 기록과 같은 이용권 규칙 (유료 운영 중에만 적용)
       if (role === 'trainer' && !del && !(await billing().coachWriteOk(env, ME))) return fail(billing().PAY_MSG, 402);
       const pfx = 'pt/' + memberId + '/';
@@ -742,15 +824,26 @@ async function mediaGet(req, env, ME, key) {
   if (!env.MEDIA) return fail('사진·영상 저장소가 아직 설정되지 않았어요.', 503);
   const parts = key.split('/');
   if (parts.length !== 4 || !['lessons', 'pt', 'fb', 'sw'].includes(parts[0]) || key.includes('..')) return fail('없는 파일이에요.', 404);
+  let hk = null;
   if (parts[0] === 'sw') { if (parts[1] !== ME) return fail('권한이 없어요.', 403); }
-  else if (parts[0] === 'pt') { if (parts[1] !== ME && !(await isActivePt(env, ME, parts[1]))) return fail('권한이 없어요.', 403); }
+  else if (parts[0] === 'pt') {
+    if (parts[1] !== ME && !(await isActivePt(env, ME, parts[1]))) return fail('권한이 없어요.', 403);
+    // 건강정보 사진(비포·애프터 등): 기기 캐시에 남기지 않고, 트레이너는 회원이 그 항목을 공유한 동안만 보며 본 날은 접근기록에 남겨요
+    hk = await healthMediaKind(env, parts[1], key);
+    if (parts[1] !== ME) {
+      if (hk) {
+        if (!healthShared(await getDoc(env, 'hconsent', parts[1]), hk)) return fail('권한이 없어요.', 403);
+        await healthLog(env, ME, parts[1], [hk], 'media');
+      }
+    }
+  }
   else if (!(await canSeePlayer(env, ME, parts[1]))) return fail('권한이 없어요.', 403);
   const hasRange = !!req.headers.get('range');
   const obj = await env.MEDIA.get(key, hasRange ? { range: req.headers } : undefined);
   if (!obj) return fail('없는 파일이에요.', 404);
   const h = new Headers();
   obj.writeHttpMetadata(h);
-  h.set('etag', obj.httpEtag); h.set('accept-ranges', 'bytes'); h.set('cache-control', 'private, max-age=86400');
+  h.set('etag', obj.httpEtag); h.set('accept-ranges', 'bytes'); h.set('cache-control', hk ? 'private, no-store' : 'private, max-age=86400');
   if (hasRange && obj.range) {
     let offset = obj.range.offset, length = obj.range.length;
     if (obj.range.suffix != null) { length = Math.min(obj.range.suffix, obj.size); offset = obj.size - length; }
@@ -931,7 +1024,7 @@ async function adminMinors(env, admin, b) {
     const memo = str(b.memo, 300), now = Date.now(), g = c.guardian || {};
     const ev = { what: b.action, at: now, by: admin.email, status: c.gstatus || 'legacy', version: c.version || null };
     const at = (k, need) => { const t = dtMs(b[k]); if (!Number.isFinite(t)) return need ? null : undefined; return t > now + 5 * 60e3 ? null : t; };
-    let next = null;
+    let next = null, hnext = null;
     if (b.action === 'mailsent') {
       if (c.gstatus !== 'pending' || !g.email) return fail('확인 대기 중인 회원에게만 기록할 수 있어요.');
       const sentAt = at('sentAt', true);
@@ -962,6 +1055,27 @@ async function adminMinors(env, admin, b) {
       next = { ...c, gstatus: 'rejected', guardian: null, grejectAt: now, grefused: true };
       delete next.greject;
       proof.events = (proof.events || []).map((e) => ({ ...e, to: e.to ? '(파기)' : undefined, replyFrom: e.replyFrom ? '(파기)' : undefined, guardianName: e.guardianName ? '(파기)' : undefined }));
+    } else if (b.action === 'hconfirm' || b.action === 'hreject') {
+      // 건강정보(통증·인바디·비포·애프터 사진) 별도 동의에 대한 법정대리인 확인. 가입 보호자 확인과 같은 방식(회신 메일·통화 기록)
+      const h = await getDoc(env, 'hconsent', id);
+      if (!h || h.status !== 'guardian_pending') return fail('건강정보 보호자 확인을 기다리는 회원이 아니에요.');
+      const hh = (ev2) => [...(h.history || []), { ...ev2, at: now, by: 'admin' }].slice(-100);
+      if (b.action === 'hconfirm') {
+        const method = ['email', 'phone'].includes(b.method) ? b.method : null;
+        if (!method) return fail('확인 방법을 골라 주세요.');
+        const replyAt = at('replyAt', true);
+        if (!replyAt) return fail(method === 'email' ? '보호자 회신 메일을 받은 일시를 확인해 주세요 (미래 시각 불가).' : '보호자와 통화한 일시를 확인해 주세요 (미래 시각 불가).');
+        const replyFrom = str(b.replyFrom, 120).trim().toLowerCase();
+        if (method === 'email' && !GUARDIAN_EMAIL.test(replyFrom)) return fail('회신 보낸 이메일 주소를 확인해 주세요.');
+        const ref = str(b.ref, 200).trim();
+        if (method === 'email' && !ref) return fail('회신 메일 보관 위치(메일 제목·보관함 등)를 적어 주세요.');
+        Object.assign(ev, { scope: 'health', method, replyAt, replyFrom: replyFrom || null, matches: method === 'email' && g.email ? replyFrom === g.email : null, ref, memo });
+        hnext = { ...h, status: 'active', gconfirm: { at: now, method }, history: hh({ what: 'gconfirm', method }) };
+      } else {
+        Object.assign(ev, { scope: 'health', memo });
+        // 건강정보 동의만 거부로 남겨요. 계정·다른 기록은 그대로 (자동 삭제 없음)
+        hnext = { ...h, status: 'guardian_rejected', share: cleanShare({}), grejectAt: now, history: hh({ what: 'greject' }) };
+      }
     } else if (b.action === 'delete') {
       // 신규 가입 신청만 관리자가 취소할 수 있어요. 기존 회원(소급 확인 대상)의 자료는 지우지 않아요 (본인 탈퇴만)
       if (!isNew) return fail('기존 회원(정책 시행 전 가입)은 관리자가 삭제하지 않아요. 확인 대상으로 관리되고, 탈퇴는 본인이 할 수 있어요.');
@@ -971,6 +1085,7 @@ async function adminMinors(env, admin, b) {
     if (b.action !== 'delete') {
       proof.events = [...(proof.events || []), Object.fromEntries(Object.entries(ev).filter(([, v]) => v !== undefined))].slice(-50);
       await putDoc(env, 'gproof', id, proof, { owner: id }); // owner: 탈퇴·가입 취소 때 함께 삭제 (보관 기간은 법률 검토 대상)
+      if (hnext) await putDoc(env, 'hconsent', id, hnext, { owner: id });
       if (next) {
         const { greject, ...clean } = next; // 이전 버전이 남긴 내부 메모 필드 정리
         if (clean.gconfirm) clean.gconfirm = { at: clean.gconfirm.at, method: clean.gconfirm.method, version: clean.gconfirm.version || null };
@@ -986,13 +1101,15 @@ async function adminMinorList(env, extra) {
   const names = {}, proofs = {};
   for (const r of (await env.DB.prepare("SELECT id, json_extract(data,'$.name') AS name FROM docs WHERE col='profiles' AND id IN (SELECT id FROM docs WHERE col='consents' AND json_extract(data,'$.age14') = 0)").all()).results || []) names[r.id] = r.name;
   for (const r of (await env.DB.prepare("SELECT id, data FROM docs WHERE col='gproof'").all()).results || []) proofs[r.id] = JSON.parse(r.data);
+  const hcs = {};
+  for (const r of (await env.DB.prepare("SELECT id, data FROM docs WHERE col='hconsent' AND json_extract(data,'$.minor') = 1").all()).results || []) { const h = JSON.parse(r.data); hcs[r.id] = { status: h.status, reqAt: h.greqAt || h.agreedAt || null, gconfirm: h.gconfirm || null }; }
   const list = rows.map((r) => {
     const c = JSON.parse(r.data), ev = (proofs[r.id] && proofs[r.id].events) || [];
     const last = (w) => [...ev].reverse().find((e) => e.what === w) || null;
     const isNew = isNewMinorRow(c, r.created, start);
     return { id: r.id, name: names[r.id] || '', email: r.email || '', created: r.created || null, status: c.gstatus || 'legacy', retro: !isNew, kind: isNew ? 'new' : 'legacy',
       guardian: c.guardian || null, greqAt: c.greqAt || null, consentAt: c.at || null, version: c.version || null, gconfirm: c.gconfirm || null, greconfirm: !!c.greconfirm, gchangeReq: c.gchangeReq || null, grejectAt: c.grejectAt || null,
-      mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev,
+      mailSent: last('mailsent'), confirmEv: last('confirm'), events: ev, health: hcs[r.id] || null,
       collectedAt: minorCollectedAt(c), deadline: isNew && c.gstatus === 'pending' ? minorDeadline(c) : null,
       grefused: !!c.grefused, restricted: c.gstatus !== 'confirmed' && (isNew || !!c.grefused || c.gstatus === 'rejected') };
   }).sort((a, b) => (b.greqAt || b.consentAt || 0) - (a.greqAt || a.consentAt || 0));
@@ -1262,6 +1379,8 @@ export async function scheduledReminders(env) {
   const r = await runReminders(env);
   try { r.minorCancelled = await minorExpiry(env); } catch (e) { console.error('minor expiry', e); }
   try { r.subs = await billing().expiryReminders(env, pushTo); } catch (e) { console.error('sub reminders', e); }
+  // 건강정보 접근기록(hlog)은 1년 보관 뒤 지워요. 기록 내용이 아니라 '누가 언제 봤는지'만 담긴 기록이에요
+  try { r.hlogPurged = ((await env.DB.prepare("DELETE FROM docs WHERE col='hlog' AND updated < ?").bind(Date.now() - HLOG_KEEP_DAYS * 864e5).run()).meta || {}).changes || 0; } catch (e) { console.error('hlog purge', e); }
   return r;
 }
 
@@ -1309,7 +1428,7 @@ export async function onRequest({ request: req, env, params }) {
     if (!user) return fail('로그인이 필요해요.', 401);
     const ME = 'u_' + user.id;
     // 보호자 동의 확인 전 만 14세 미만: 읽기·동의·탈퇴·로그아웃만 가능
-    if (m !== 'GET' && !['/consent', '/consent/guardian', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME, user)))
+    if (m !== 'GET' && !['/consent', '/consent/guardian', '/health/consent', '/account/delete', '/auth/logout'].includes(path) && (await minorBlocked(env, ME, user)))
       return fail('보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
     if (m === 'POST' && MINOR_NEW_PROCESSING.includes(path) && (await minorNeedsConsent(env, ME)))
       return fail('만 14세 미만 회원은 보호자 동의가 확인된 뒤 이용할 수 있어요. 문의: feedup@feedup.kr', 403);
@@ -1360,6 +1479,7 @@ export async function onRequest({ request: req, env, params }) {
     if (path === '/pcode' && m === 'POST') return await makePcode(env, ME);
     if (path === '/consent' && m === 'POST') return await giveConsent(env, ME, await body(req), user);
     if (path === '/consent/guardian' && m === 'POST') return await guardianRequest(env, ME, await body(req), user);
+    if (path === '/health/consent' && m === 'POST') return await healthConsent(env, ME, await body(req), user);
     if (path === '/account/delete' && m === 'POST') return await deleteAccount(req, env, user);
     if (path === '/media' && m === 'POST') return await mediaPut(req, env, ME, new URL(req.url));
     if (path === '/upload/start' && m === 'POST') return await bigStart(env, ME, await body(req));

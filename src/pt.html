@@ -16,8 +16,6 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
-/* 건강 관련 새 기록(통증·인바디·체형 사진) 일시 중지: 추가 버튼만 숨기고 기존 기록은 그대로 보여요 */
-body.hclosed :is(.btn,.pill)[data-v="pain"],body.hclosed :is(.btn,.pill)[data-v="painany"],body.hclosed :is(.btn,.pill)[data-v="addInbody"],body.hclosed :is(.btn,.pill)[data-v="bodyadd"]{display:none}
 :root{--ink:#0B0B0C;--muted:#5B616E;--soft:#F2F4F7;--line:#E4E7EC;--line2:#EEF0F3;--acc:#1E5EFF;--acc2:#EEF3FF;--good:#12803F;--bad:#D4381C;--warn:#A0410A;--warn2:#FFF1E8;--paper:#FFFFFF}
 *{box-sizing:border-box}
 html,body{margin:0;background:#E9ECF0}
@@ -490,7 +488,6 @@ function vToday(){
       const desc=it.sets&&it.sets.length?it.sets.length+'세트 · '+it.sets.filter(s=>s.done).length+'세트 완료'+(Math.max(...it.sets.map(s=>+s.kg||0))?' · 최고 '+Math.max(...it.sets.map(s=>+s.kg||0))+'kg':''):esc(it.note||'');
       return '<div class="row"><button class="ck'+(dn?' on':'')+'" data-a="tick" data-v="'+i+'" aria-label="'+esc(e.name)+' 완료">'+CHECK+'</button><button style="flex:1;text-align:left" data-a="open" data-v="sets" data-i="'+i+'"><div class="nm">'+esc(e.name)+'</div><div class="ds">'+desc+'</div></button><span class="mut" style="font-size:18px">›</span></div>';}).join('')+'</div>';});
   h+='<div style="display:flex;gap:8px"><button class="btn ghost" data-a="open" data-v="library" data-i="today" style="flex:1">+ 운동 추가</button><button class="btn ghost" data-a="open" data-v="painany" style="flex:1;color:var(--bad);border-color:#F6C2B6">통증 기록</button></div>';
-  h+=hNote();
   const tr=myTrainers();
   if(!tr.length)h+='<p class="ds" style="text-align:center">트레이너와 연결하면 기록을 보내고 피드백을 받을 수 있어요. <button class="lnk" data-a="tab" data-v="me">연결하기</button></p>';
   else h+='<button class="btn" data-a="submit"'+(l&&l.submitted?' disabled':'')+'>'+(l&&l.submitted?'트레이너에게 제출했어요':'트레이너에게 제출')+'</button>';
@@ -589,9 +586,56 @@ function vReport(){
 
 /* ---------- 요금제 · 무료 체험 (골프 코치와 같은 요금제·체험 조건, 서버 src/billing.js) ----------
    문장 안에 날짜·숫자가 섞여 자동 번역이 어색해서, 영어는 여기서 직접 써요 (K(한국어, 영어)) */
-const HOPEN=()=>!!(Store.data&&Store.data.ptHealthOpen);
-const HMSG=()=>K('통증·인바디·체형 사진의 새 기록은 개인정보 보호를 위해 잠시 멈췄어요. 이미 남긴 기록은 그대로 볼 수 있어요.','New pain, InBody and body-photo records are paused to protect your privacy. Existing records stay viewable.');
-const hNote=()=>HOPEN()?'':'<p class="ds" style="margin:0">'+HMSG()+'</p>';
+/* ---------- 건강정보 별도 동의 (통증·컨디션, 인바디, 비포·애프터 사진) ---------- */
+const HC=()=>(Store.data&&Store.data.hconsent)||null;
+const hOk=()=>!!(HC()&&HC().status==='active');
+const hSh=(m,k)=>!!(Store.data&&Store.data.hshare&&Store.data.hshare[m]&&Store.data.hshare[m][k]);
+const HKS=['pain','inbody','body'];
+const hkName=k=>({pain:K('통증·컨디션','Pain & condition'),inbody:K('인바디','InBody'),body:K('비포·애프터 사진','Before/after photos')})[k];
+const HS_MSG=()=>K('회원이 이 항목을 공유하지 않았어요. 회원이 공유를 켜면 볼 수 있어요.','The member has not shared this item. You can see it once they turn sharing on.');
+const HW_MSG=()=>K('보호자(법정대리인) 동의를 확인하고 있어요. 확인되면 쓸 수 있어요.','We are confirming your guardian\'s consent. You can use this once it is confirmed.');
+// 회원 화면: 동의 전이면 안내 카드 (기존 기록은 그대로 보여요)
+function hNote(){
+  const h=HC();if(hOk())return '';
+  const st=h&&h.status;
+  const msg=st==='guardian_pending'?HW_MSG():st==='guardian_rejected'?K('보호자 동의가 확인되지 않아 새 건강정보를 기록할 수 없어요. 이미 남긴 기록은 볼 수 있어요.','Your guardian\'s consent was not confirmed, so new health records can\'t be added. Existing records stay viewable.')
+    :K('통증·인바디·비포·애프터 사진은 건강정보라서 처음 쓸 때 한 번 별도 동의를 받아요. 기본은 나만 볼 수 있어요.','Pain, InBody and before/after photos are health information, so we ask for separate consent once. By default only you can see them.');
+  return '<div class="card pad" style="border:1.5px solid var(--line)"><p class="ds" style="margin:0'+(st==='guardian_pending'?'':' 0 10px')+'">'+msg+'</p>'+(st==='guardian_pending'?'':'<button class="btn" data-a="open" data-v="hconsent">'+(st==='guardian_rejected'?K('보호자 동의 다시 요청','Ask guardian again'):K('동의하고 시작하기','Agree and start'))+'</button>')+'</div>';
+}
+// 트레이너 화면: 회원이 공유하지 않은 항목 안내
+function tNote(m){const no=HKS.filter(k=>!hSh(m,k));return no.length?'<p class="ds" style="margin:0">'+K('회원이 공유하지 않은 건강정보: ','Health info not shared by the member: ')+no.map(hkName).join(', ')+K(' · 회원이 공유를 켜야 볼 수 있어요.',' · visible only after the member turns sharing on.')+'</p>':'';}
+function ovHconsent(o){
+  const minor=!!(Store.data.consents&&Store.data.consents[ME]&&Store.data.consents[ME].age14===false);
+  const row=(t,d)=>'<div style="padding:8px 0;border-bottom:1px solid var(--line2)"><b style="font-size:13px">'+t+'</b><div class="ds" style="margin:2px 0 0;font-size:13px;line-height:1.55">'+d+'</div></div>';
+  let h=ebar(K('건강정보 수집·이용 동의','Health information consent'))+'<main>';
+  h+='<p class="ds" style="margin:0">'+K('선택 동의예요. 동의하지 않아도 회원가입과 운동·식단·수업 기록 등 다른 기능은 그대로 쓸 수 있고, 건강정보 기능만 쓸 수 없어요.','This is optional. Without it you can still use everything else (workouts, meals, sessions); only the health features are unavailable.')+'</p>';
+  h+='<div class="card" style="padding:4px 14px">'+
+    row(K('수집 항목','Items'),K('통증·컨디션 기록(부위, 강도, 느낌, 메모), 인바디(체중·골격근량·체지방 등 측정 수치), 비포·애프터(눈바디) 사진','Pain & condition (area, level, feeling, notes), InBody measurements (weight, muscle, body fat, etc.), before/after body photos'))+
+    row(K('이용 목적','Purpose'),K('회원 본인의 몸 상태와 변화 기록·비교, 회원이 공유를 고른 항목에 한해 담당 PT 트레이너의 수업 참고','Recording and comparing your own condition; for items you choose to share, reference for your PT trainer'))+
+    row(K('열람 범위','Who can see'),K('기본은 나만 볼 수 있어요. 아래에서 공유를 켠 항목만 연결된 담당 PT 트레이너가 볼 수 있고, 공유를 끄거나 연결을 해제하면 바로 볼 수 없게 돼요. 트레이너가 본 기록은 날짜별로 남고 내 정보에서 확인할 수 있어요.','Only you by default. Only items you share below are visible to your linked PT trainer; turning sharing off or unlinking blocks access immediately. Trainer views are logged by day and shown in My info.'))+
+    row(K('보관 기간','Retention'),K('직접 지우거나, 동의를 철회하면서 삭제를 고르거나, 탈퇴할 때까지 보관해요(탈퇴 시 바로 삭제). 열람 기록은 1년 보관 뒤 삭제해요.','Kept until you delete it, withdraw consent choosing deletion, or leave (deleted immediately). View logs are kept for 1 year.'))+
+    row(K('동의 거부·철회','Refuse or withdraw'),K('동의하지 않을 수 있고, 내 정보에서 언제든 철회할 수 있어요.','You may refuse, and you can withdraw any time in My info.'))+'</div>';
+  if(minor)h+='<div class="card pad" style="border:1.5px solid var(--bad)"><p class="ds" style="margin:0">'+K('만 14세 미만은 법정대리인(보호자) 동의가 필요해요. 동의하면 회사가 가입 때 알려 준 보호자에게 확인을 요청하고, 확인되면 쓸 수 있어요.','Users under 14 need a legal guardian\'s consent. After you agree we ask the guardian you registered, and you can use it once confirmed.')+'</p></div>';
+  h+='<button class="card pad" style="width:100%;text-align:left;display:flex;gap:10px;align-items:center" data-a="hag" aria-pressed="'+!!o.ag+'"><span class="ck'+(o.ag?' on':'')+'" style="flex-shrink:0">'+CHECK+'</span><b style="font-size:14px">'+K('위 내용을 확인했고 건강정보 수집·이용에 동의해요','I have read the above and agree to the collection and use of my health information')+'</b></button>';
+  h+='<h2>'+K('담당 트레이너에게 공유 (선택, 항목별)','Share with my trainer (optional, per item)')+'</h2><div class="card pad" style="display:flex;flex-wrap:wrap;gap:6px">'+HKS.map(k=>'<button class="pill'+(o.share[k]?' on':'')+'" data-a="hshtmp" data-v="'+k+'" aria-pressed="'+!!o.share[k]+'">'+hkName(k)+'</button>').join('')+'<p class="ds" style="margin:6px 0 0;width:100%">'+K('고르지 않으면 나만 봐요. 나중에 내 정보에서 바꿀 수 있어요.','If you choose none, only you can see them. You can change this later in My info.')+'</p></div>';
+  return h+'</main><div class="foot"><button class="btn" data-a="hagree"'+(o.ag?'':' disabled')+'>'+K('동의하고 시작하기','Agree and start')+'</button></div>';
+}
+// 내 정보: 동의 상태·항목별 공유·열람 기록·철회
+function healthCard(){
+  const h=HC(),st=h&&h.status;
+  let c='<h2>'+K('건강정보 동의 · 공유','Health info consent & sharing')+'</h2><div class="card pad">';
+  if(!h||st==='withdrawn'){c+='<p class="ds" style="margin:0 0 10px">'+(st==='withdrawn'?K('동의를 철회했어요. 새 건강정보는 기록되지 않고, 남은 기록은 나만 볼 수 있어요.','You withdrew consent. No new health records are taken; remaining records are visible only to you.'):K('통증·인바디·비포·애프터 사진 기능을 쓰려면 별도 동의가 필요해요.','Separate consent is needed for pain, InBody and before/after photos.'))+'</p><button class="btn ghost" data-a="open" data-v="hconsent">'+K('동의하고 시작하기','Agree and start')+'</button></div>';return c;}
+  const stTxt={active:K('동의함','Consented'),guardian_pending:K('보호자 확인 중','Awaiting guardian'),guardian_rejected:K('보호자 미확인','Guardian not confirmed')}[st]||st;
+  c+='<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:14px">'+stTxt+'</b><span class="ds" style="margin:0">'+(h.agreedAt?new Date(h.agreedAt).toLocaleDateString():'')+'</span></div>';
+  if(st==='guardian_pending')c+='<p class="ds" style="margin:6px 0 0">'+HW_MSG()+'</p>';
+  if(st==='active'||st==='guardian_pending'){
+    c+='<div class="ds" style="margin:12px 0 6px;font-weight:700">'+K('담당 트레이너에게 공유','Shared with my trainer')+'</div><div style="display:flex;flex-wrap:wrap;gap:6px">'+HKS.map(k=>'<button class="pill'+(h.share&&h.share[k]?' on':'')+'" data-a="hshare" data-v="'+k+'" aria-pressed="'+!!(h.share&&h.share[k])+'">'+hkName(k)+(h.share&&h.share[k]?' ✓':'')+'</button>').join('')+'</div><p class="ds" style="margin:6px 0 0">'+K('켠 항목만 연결된 담당 트레이너가 볼 수 있어요. 끄면 바로 볼 수 없게 돼요.','Only items turned on are visible to your linked trainer. Turning one off blocks access immediately.')+'</p>';
+  }
+  const L=Store.data.hlog||[];
+  c+='<div class="ds" style="margin:12px 0 4px;font-weight:700">'+K('트레이너 열람 기록 (최근 90일)','Trainer views (last 90 days)')+'</div>'+(L.length?L.slice(0,10).map(x=>'<div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line2)"><span>'+md(x.day)+' · '+esc(tName(x.trainer))+'</span><span class="mut">'+(x.kinds||[]).map(hkName).join(', ')+' · '+x.n+K('회','×')+'</span></div>').join(''):'<p class="ds" style="margin:0">'+K('아직 없어요.','None yet.')+'</p>');
+  c+='<button class="btn ghost" style="color:var(--bad);margin-top:12px" data-a="hwithdraw">'+K('건강정보 동의 철회','Withdraw health consent')+'</button></div>';
+  return c;
+}
 const K=(ko,en)=>(window.FU_I18N&&FU_I18N.lang==='en')?en:ko;
 const PSUB_ST={trial:['무료 체험 중','Free trial'],none:['이용 중인 요금제 없음','No active plan'],requested:['신청함 · 관리자 확인 중','Requested · under review'],scheduled:['시작 예정','Scheduled'],active:['이용 중','Active'],expiring:['곧 만료','Expiring soon'],expired:['기간 만료','Expired'],suspended:['이용 중지','Suspended']};
 const pWon=n=>K((Number(n)||0).toLocaleString('ko-KR')+'원','KRW '+(Number(n)||0).toLocaleString('en-US'));
@@ -624,6 +668,7 @@ function vMe(){
   h+='<div style="display:flex;gap:8px"><input class="inp" data-f="joincode" value="'+esc(S.drafts.joincode||'')+'" placeholder="트레이너에게 받은 코드 6자리" maxlength="8" autocapitalize="characters" style="height:46px"><button class="pill on" data-a="join" style="flex-shrink:0">연결 요청</button></div>';
   h+='<h2>트레이너 기능</h2><div class="card pad">'+(trainerOn()?'<p class="ds" style="margin:0 0 10px">트레이너 기능을 쓰고 있어요. 위쪽 버튼으로 회원 / 트레이너 화면을 바꿀 수 있어요.</p>'+codeCard(true):'<p class="ds" style="margin:0 0 10px;font-size:13.5px;line-height:1.6">회원을 가르치고 있다면 트레이너 기능을 켜세요. 초대 코드가 만들어지고, 연결된 회원의 운동·식단·인바디를 보고 수업 기록과 피드백을 남길 수 있어요.</p><button class="btn" data-a="starttrainer">트레이너 시작하기</button>')+'</div>';
   if(trainerOn())h+=planCard();
+  if(S.mode==='member'||HC())h+=healthCard();
   h+='<h2>휴대폰 알림</h2>'+PUSH.card();
   h+='<h2>의견 보내기</h2><div class="card pad"><p class="ds" style="margin:0 0 10px;font-size:13.5px">써 보시고 불편한 점이나 있었으면 하는 기능을 알려 주세요.</p><button class="btn ghost" data-a="open" data-v="feedback">의견 보내기</button></div>';
   if(hasGolf())h+='<h2>종목</h2><div class="card pad" style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span style="font-weight:700;font-size:14px">골프 · PT를 함께 쓰고 있어요</span><button class="pill on" data-a="gogolf" style="flex-shrink:0">골프로 가기</button></div>';
@@ -805,7 +850,7 @@ function ovAlerts(){
   fbsOf(ME).forEach(f=>items.push({t:f.updatedAt||0,h:n(f.type==='renew'?'재등록':'피드백',f.type==='renew'?'b-warn':'b-blue',esc(tName(f.author))+(f.type==='renew'?'의 안내':' 피드백'),esc(f.text),md(f.date),'data-a="go" data-v="'+(f.type==='renew'?'lessons':'today')+'" data-d="'+f.date+'"')}));
   sessionsOf(ME).slice(0,5).forEach(s=>items.push({t:s.updatedAt||0,h:n('수업','b-gray','수업 기록이 올라왔어요',esc(pName(s.author))+' · '+(s.parts||[]).join(', ')+(s.hw?'\n숙제: '+esc(s.hw.split('\n')[0]):''),md(s.date),'data-a="go" data-v="lessons"')}));
   const ib=inbodyOf(ME),last=ib[ib.length-1];
-  if(HOPEN()&&(!last||last.date<addD(today(),-28)))items.push({t:0,h:n('인바디','b-blue','인바디 측정할 때가 됐어요',last?'지난 측정 '+md(last.date)+' · 4주마다 재면 변화가 잘 보여요':'첫 인바디를 기록해 보세요','','data-a="go" data-v="inbody"')});
+  if(hOk()&&(!last||last.date<addD(today(),-28)))items.push({t:0,h:n('인바디','b-blue','인바디 측정할 때가 됐어요',last?'지난 측정 '+md(last.date)+' · 4주마다 재면 변화가 잘 보여요':'첫 인바디를 기록해 보세요','','data-a="go" data-v="inbody"')});
   items.sort((a,b)=>b.t-a.t);
   if(items.length){any=true;h+=items.map(x=>x.h).join('');}
   if(!any)h+='<div class="empty">아직 알림이 없어요.</div>';
@@ -815,8 +860,8 @@ function ovMember(o){
   const m=o.i,left=leftOf(m),p=pkgOf(m),used=usedOf(m),nc=nextClass(m);
   let h=ebar(esc(pName(m)))+'<main>';
   h+='<div class="grid2" style="gap:8px"><button class="kpi" style="text-align:left" data-a="open" data-v="pkg" data-i="'+m+'"><div class="k">회원권 <span class="lnk" style="font-size:11.5px">설정</span></div><div class="v num">'+used+(p&&p.total?'<span style="font-size:15px;color:var(--muted)">/'+p.total+'</span>':'')+'</div><div class="d mut">'+(left!=null?'남은 '+left+'회':'회차 설정 안 됨')+'</div></button><div class="kpi"><div class="k">다음 수업</div><div style="font-size:16px;font-weight:800;margin-top:4px">'+(nc?md(nc.date)+' '+esc(nc.time||''):'없음')+'</div></div></div>';
-  h+='<div class="grid2" style="gap:8px"><button class="btn" data-a="open" data-v="session" data-i="'+m+'">수업 기록 쓰기</button><button class="btn ghost" data-a="open" data-v="addclass" data-i="'+m+'">수업 잡기</button><button class="btn ghost" data-a="open" data-v="addInbody" data-i="'+m+'">인바디 기록</button><button class="btn ghost" data-a="open" data-v="renew" data-i="'+m+'">재등록 안내</button></div>';
-  h+=hNote();
+  h+='<div class="grid2" style="gap:8px"><button class="btn" data-a="open" data-v="session" data-i="'+m+'">수업 기록 쓰기</button><button class="btn ghost" data-a="open" data-v="addclass" data-i="'+m+'">수업 잡기</button>'+(hSh(m,'inbody')?'<button class="btn ghost" data-a="open" data-v="addInbody" data-i="'+m+'">인바디 기록</button>':'')+'<button class="btn ghost" data-a="open" data-v="renew" data-i="'+m+'">재등록 안내</button></div>';
+  h+=tNote(m);
   const pains=painsOf(m).slice(0,5);
   if(pains.length)h+='<h2>통증 기록</h2>'+pains.map(x=>'<div class="card pad" style="'+(x.seen?'':'border:1.5px solid var(--bad)')+'"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:14px" class="'+(x.seen?'':'bad')+'">'+esc(x.part)+' '+x.lv+'/10'+(x.feel?' · '+esc(x.feel):'')+'</b>'+(x.seen?'<span class="ds" style="margin:0">확인함</span>':'<button class="lnk" data-a="painseen" data-v="'+x.id+'">확인</button>')+'</div><div class="ds">'+md(x.date)+(x.ex?' · '+esc(x.ex)+' 중':'')+(x.memo?' · “'+esc(x.memo)+'”':'')+'</div></div>').join('');
   const L=logsOf(m).filter(l=>(l.items||[]).length).slice(0,o.more?30:5);
@@ -830,8 +875,9 @@ function ovMember(o){
   if(!o.more&&logsOf(m).filter(l=>(l.items||[]).length).length>5)h+='<button class="btn ghost" data-a="more">운동 기록 더 보기</button>';
   const meal=Store.data.ptdocs[mealId(m,today())]||Store.data.ptdocs[mealId(m,addD(today(),-1))];
   if(meal){const ms=meal.meals||{};h+='<h2>식단 <small>'+md(meal.date)+'</small></h2><div class="card" style="padding:4px 14px">'+SLOTS.map(k=>'<div style="display:flex;justify-content:space-between;gap:8px;padding:9px 0;border-bottom:1px solid var(--line2);font-size:13.5px"><b style="flex-shrink:0">'+k+'</b><span style="text-align:right">'+(ms[k]&&ms[k].food?esc(ms[k].food)+(ms[k].kcal?' · '+ms[k].kcal+'kcal':''):'<span class="mut">기록 없음</span>')+'</span></div>').join('')+'<div style="display:flex;gap:6px;padding:10px 0"><input class="inp" data-f="fbtext" data-i="'+mealId(m,meal.date)+'" value="'+esc(S.drafts['fb_'+mealId(m,meal.date)]||'')+'" placeholder="식단 피드백" style="height:42px"><button class="pill on" data-a="sendfb" data-v="'+mealId(m,meal.date)+'" data-d="'+meal.date+'" data-t="diet" style="flex-shrink:0">보내기</button></div></div>';}
-  h+='<h2>인바디</h2>'+inbodyBlock(m,false);
-  h+='<h2>눈바디</h2>'+bodyBlock(m);
+  const nsh=k=>'<div class="empty">'+HS_MSG()+'</div>';
+  h+='<h2>인바디</h2>'+(hSh(m,'inbody')?inbodyBlock(m,false):nsh());
+  h+='<h2>눈바디</h2>'+(hSh(m,'body')?bodyBlock(m):nsh());
   const ses=sessionsOf(m);
   h+='<h2>수업 기록 <small>'+ses.length+'회</small></h2>'+(ses.length?ses.slice(0,10).map(s=>sessionCard(s,'trainer')).join(''):'<div class="empty">아직 수업 기록이 없어요.</div>');
   h+='<button class="btn ghost" style="color:var(--bad);margin-top:8px" data-a="unlinkm" data-v="'+m+'">이 회원과 연결 해제</button>';
@@ -1076,7 +1122,7 @@ function ovViewer(o){
 
 /* ---------- 렌더 ---------- */
 const app=document.getElementById('app');
-const OV={bodyadd:ovBodyAdd,compare:ovCompare,viewer:ovViewer,sets:ovSets,pain:ovPain,detail:ovDetail,library:ovLibrary,custom:ovCustom,session:ovSession,addInbody:ovInbodyAdd,meal:ovMeal,alerts:ovAlerts,member:ovMember,pkg:ovPkg,addclass:ovAddClass,classact:ovClassAct,renew:ovRenew,feedback:ovFeedback};
+const OV={hconsent:ovHconsent,bodyadd:ovBodyAdd,compare:ovCompare,viewer:ovViewer,sets:ovSets,pain:ovPain,detail:ovDetail,library:ovLibrary,custom:ovCustom,session:ovSession,addInbody:ovInbodyAdd,meal:ovMeal,alerts:ovAlerts,member:ovMember,pkg:ovPkg,addclass:ovAddClass,classact:ovClassAct,renew:ovRenew,feedback:ovFeedback};
 // 신규 가입(정책 시행 후 가입) 확인 대기·거부: 대기 화면. 기존 회원(정책 시행 전 가입): 지금처럼 이용, 보호자 확인 요청 안내만 표시.
 // 기존 회원은 법정대리인이 명시적으로 거부한 경우에만 동의 확인 전까지 새 기록 작성·수정이 제한돼요 (조회·탈퇴는 가능, 서버도 같은 기준)
 function minorWait(){const c=Store.data.consents&&Store.data.consents[ME];return !!(c&&c.age14===false&&!c.retro&&(c.gstatus==='pending'||c.gstatus==='rejected'));}
@@ -1094,7 +1140,6 @@ function minorDL(c){const t=c&&(c.collectedAt||c.at);if(!t)return '';const d=new
 function vMinorWait(){const c=Store.data.consents[ME]||{},rej=c.gstatus==='rejected';
   return '<div class="onb"><h1 class="logo">FeedUp.</h1>'+(rej?'<p><b>보호자 동의가 확인되지 않았어요</b></p><p class="muted">입력한 보호자 정보는 삭제했어요. 다시 가입하려면 고객센터로 문의해 주세요.</p>':'<p><b>보호자 동의를 기다리고 있어요</b></p><p class="muted">Feedup이 보호자 이메일로 동의 안내를 보내 드려요. 보호자가 회신해 동의가 확인되면 이용할 수 있어요. 확인 기한은 가입 신청일부터 5일'+(minorDL(c)?'('+minorDL(c)+'까지)':'')+'이에요. 기한 안에 확인되지 않거나 보호자가 동의하지 않으면 가입 신청이 취소되고, 입력한 회원·보호자 정보와 기록은 파기돼요.</p>')+'<p class="muted">문의: feedup@feedup.kr</p><button class="btn" data-a="minorcheck">확인됐는지 다시 보기</button> <button class="btn" data-a="logout">로그아웃</button></div>';}
 function render(){
-  document.body.classList.toggle('hclosed',!HOPEN());
   let ov=document.getElementById('ov');
   if(S.loading){app.innerHTML='<div class="onb" style="text-align:center;color:var(--muted)">불러오는 중…</div>';return;}
   if(!USER){location.replace('/');return;}
@@ -1168,7 +1213,10 @@ document.addEventListener('click',async e=>{
     case'more':top.more=true;render();break;
     case'go':S.ov=[];S.tab=v;if(el.dataset.d&&v==='today')S.date=el.dataset.d;render();window.scrollTo(0,0);break;
     case'open':{
-      if(['pain','painany','addInbody','bodyadd'].includes(v)&&!HOPEN()){toast(HMSG());break;}
+      if(['pain','painany','addInbody','bodyadd'].includes(v)){const mm=(v==='addInbody'||v==='bodyadd')?(i||ME):ME,kk=v==='addInbody'?'inbody':v==='bodyadd'?'body':'pain';
+        if(mm===ME&&!hOk()){if(HC()&&HC().status==='guardian_pending')toast(HW_MSG());else push({type:'hconsent',ag:false,share:{pain:false,inbody:false,body:false}});break;}
+        if(mm!==ME&&!hSh(mm,kk)){toast(HS_MSG());break;}}
+      if(v==='hconsent'){push({type:'hconsent',ag:false,share:{pain:false,inbody:false,body:false}});break;}
       if(v==='sets')push({type:'sets',i:+i});
       else if(v==='pain')push({type:'pain',i:+i,st:{part:'',lv:0,feel:'',memo:'',exi:+i}});
       else if(v==='painany'){const l=logOf(ME,S.date),its=(l&&l.items)||[];let k=its.findIndex(x=>!isDone(x));push({type:'pain',i:null,st:{part:'',lv:0,feel:'',memo:'',exi:its.length?(k<0?0:k):-1}});}
@@ -1212,6 +1260,11 @@ document.addEventListener('click',async e=>{
     case'pf':top.st.feel=v;render();break;
     case'pex':top.st.exi=+v;render();break;
     case'sendpain':{const st=top.st;if(!st.part||!st.lv)break;const l=logOf(ME,S.date),its=(l&&l.items)||[],k=top.i!=null?top.i:st.exi,ex=k>=0&&its[k]?exById(its[k].ex).name:'';Store.set('pain_'+ME+'_'+rid(),{kind:'pain',memberId:ME,date:S.date,part:st.part,lv:st.lv,feel:st.feel||'',memo:(st.memo||'').trim(),ex,seen:false});S.ov=[];render();toast(myTrainers().length?'트레이너에게 알렸어요. 무리하지 마세요.':'통증을 기록했어요.');break;}
+    case'hag':top.ag=!top.ag;render();break;
+    case'hshtmp':top.share[v]=!top.share[v];render();break;
+    case'hagree':{if(!top.ag)break;try{const r=await API.req('/health/consent',{method:'POST',body:{action:'agree',agree:true,share:top.share}});await Store.load();pop();toast(r.hconsent&&r.hconsent.status==='guardian_pending'?HW_MSG():K('동의했어요. 이제 기록할 수 있어요.','Thanks. You can start recording now.'));}catch(err){toast(err.message);}break;}
+    case'hshare':{const h=HC();if(!h)break;const sh=Object.assign({},h.share);sh[v]=!sh[v];try{await API.req('/health/consent',{method:'POST',body:{action:'share',share:sh}});await Store.load();render();toast(sh[v]?K(hkName(v)+' 공유를 켰어요.',hkName(v)+' shared.'):K(hkName(v)+' 공유를 껐어요. 트레이너가 바로 볼 수 없게 돼요.',hkName(v)+' unshared. Your trainer can no longer see it.'));}catch(err){toast(err.message);}break;}
+    case'hwithdraw':{if(!confirm(K('건강정보 동의를 철회할까요? 새 기록을 남길 수 없고 트레이너 공유도 모두 꺼져요.','Withdraw health consent? No new records can be added and all sharing with your trainer is turned off.')))break;const purge=confirm(K('남은 건강정보 기록(통증·인바디·비포·애프터 사진)도 모두 지울까요?\n[확인] 모두 삭제  [취소] 나만 볼 수 있게 보관','Also delete all remaining health records (pain, InBody, before/after photos)?\n[OK] delete all  [Cancel] keep, visible only to me'));try{await API.req('/health/consent',{method:'POST',body:{action:'withdraw',purge}});await Store.load();render();toast(purge?K('철회하고 기록을 지웠어요.','Withdrawn and deleted.'):K('철회했어요. 남은 기록은 나만 볼 수 있어요.','Withdrawn. Remaining records are visible only to you.'));}catch(err){toast(err.message);}break;}
     case'painseen':{const p=Store.data.ptdocs[v];if(!p)break;p.seen=true;Store.raw('ptdocs',v,{memberId:p.memberId});render();toast('확인했어요.');break;}
     /* 운동 목록 */
     case'part':S.part=v;S.q='';render();break;

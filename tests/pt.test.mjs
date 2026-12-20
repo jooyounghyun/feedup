@@ -63,8 +63,10 @@ ok((await call(X, '/docs', { op: 'set', col: 'links', id: LID, data: { status: '
 const gcode = (await call(G, '/code', { sport: 'golf' })).j.code;
 ok((await call(M, '/join', { code: gcode })).s === 409, 'P2 PT-only member cannot join golf coach');
 
-// P3·P4 는 건강 관련 기록(통증·인바디·체형 사진) 일시 중지 전에 쌓인 기존 기록을 재현하려고 잠시 열어 둬요 (P11 에서 닫음)
-E.PT_HEALTH_OPEN = '1';
+const hcons = (s, b) => call(s, '/health/consent', b);
+const ALL = { pain: true, inbody: true, body: true };
+// P3·P4 의 건강정보(통증·인바디·비포·애프터 사진) 권한 확인을 위해 회원이 별도 동의하고 모든 항목을 트레이너에게 공유해 둬요 (세부 규칙은 P11)
+ok((await hcons(M, { action: 'agree', agree: true, share: ALL })).s === 200, 'P3 setup: member health consent + share all items');
 /* P3. 기록 권한: 회원(운동·식단·통증), 트레이너(수업·일정·피드백·회원권), 둘 다(인바디) */
 ok((await doc(M, id('log', 1), { memberId: M.me, date: '2026-12-19', items: [{ name: '스쿼트', sets: 3 }] })).s === 200, 'P3 member writes workout log');
 ok((await doc(M, id('meal', 1), { memberId: M.me, date: '2026-12-19', memo: '닭가슴살' })).s === 200, 'P3 member writes meal');
@@ -102,29 +104,75 @@ ok(bs.s === 200 && bs.j.key.startsWith('pt/' + M.me + '/' + M.me + '/'), 'P4 big
 ok((await call(X, '/upload/start', { type: 'video/mp4', size: 6 * 1024 * 1024, kind: 'pt', member: M.me })).s === 403, 'P4 stranger big upload for member refused');
 ok((await doc(T, id('session', 1), {}, 'delete')).s === 200 && (await raw(M, '/media/' + encodeURIComponent(uj.key))).status === 404, 'P4 deleting session removes its photo');
 
-/* P11. 건강 관련 기록 새 수집 일시 중지 (대표 지시 2026-12-20): 새로 쓰기·고치기 차단, 기존 기록 보존·열람, 삭제 가능 */
-delete E.PT_HEALTH_OPEN;
-{ const cnt = async () => ((await env.DB.prepare("SELECT COUNT(*) AS n FROM docs WHERE col='ptdocs' AND player=?").bind(M.me).first()) || {}).n;
-  const before = await cnt();
-  for (const [who, k] of [[M, 'pain'], [M, 'inbody'], [T, 'inbody'], [T, 'body'], [M, 'body']]) {
-    const r = await doc(who, id(k, 30), { memberId: M.me, date: '2026-12-20', part: '무릎', weight: 70, key: mj.key });
-    ok(r.s === 403 && /잠시 멈췄/.test(r.j.error || '') && !(await getDoc('ptdocs', id(k, 30))), 'P11 new ' + k + ' blocked (' + (who === M ? 'member' : 'trainer') + ')');
-  }
-  ok((await doc(M, id('pain', 1), { part: '무릎' })).s === 403 && (await getDoc('ptdocs', id('pain', 1))).part === '허리', 'P11 member cannot edit existing pain');
-  ok((await doc(T, id('inbody', 2), { weight: 50 })).s === 403 && (await getDoc('ptdocs', id('inbody', 2))).weight === 71, 'P11 trainer cannot edit existing inbody');
-  ok((await doc(T, id('pain', 1), {})).s === 200 && (await getDoc('ptdocs', id('pain', 1))).part === '허리', 'P11 trainer can still mark pain seen');
-  ok((await doc(M, id('log', 30), { memberId: M.me, date: '2026-12-20', items: [] })).s === 200 && (await doc(T, id('fb', 30), { memberId: M.me, date: '2026-12-20', memo: 'ok' })).s === 200, 'P11 non-health PT records still work');
-  const sM = (await call(M, '/state')).j, sT = (await call(T, '/state')).j, sX = (await call(X, '/state')).j.ptdocs || {};
-  const hk = [id('pain', 1), id('inbody', 1), id('inbody', 2), id('body', 1)];
-  ok(hk.every((k) => sM.ptdocs[k]) && sM.ptHealthOpen === false, 'P11 member still sees existing health records, app told collection is paused');
-  ok(hk.every((k) => sT.ptdocs[k]), 'P11 PT trainer still sees existing health records');
-  ok(hk.every((k) => !sX[k]), 'P11 stranger sees no health records');
-  ok((await cnt()) === before + 2, 'P11 blocked attempts deleted nothing (' + before + ' → ' + (await cnt()) + ')');
-  ok((await doc(T, id('inbody', 1), {}, 'delete')).s === 403 && (await doc(M, id('inbody', 1), {}, 'delete')).s === 200 && !(await getDoc('ptdocs', id('inbody', 1))), 'P11 member can delete own inbody, trainer cannot');
-  E.PT_HEALTH_OPEN = '1';
-  ok((await doc(M, id('pain', 31), { memberId: M.me, date: '2026-12-20', part: '무릎' })).s === 200 && (await call(M, '/state')).j.ptHealthOpen === true, 'P11 PT_HEALTH_OPEN=1 reopens (after legal basis)');
-  await doc(M, id('pain', 31), {}, 'delete');
-  delete E.PT_HEALTH_OPEN; }
+/* P11. 건강정보 별도 동의·항목별 공유·즉시 차단·접근기록·철회 (대표 확정 정책 2026-12-20) */
+{ const TH = await user('HTrainer', 'pt'), H = await user('HMember', 'pt'), H0 = await user('HLegacy', 'pt');
+  const hcode = (await call(TH, '/code', { sport: 'pt' })).j.code;
+  for (const x of [H, H0]) { await call(x, '/join', { code: hcode }); ok((await call(TH, '/docs', { op: 'set', col: 'links', id: TH.me + '__' + x.me + '__pt', data: { status: 'active' } })).s === 200, 'P11 setup link'); }
+  const st = async (s) => (await call(s, '/state')).j;
+  const kindsFor = (S, m) => [...new Set(Object.values(S.ptdocs || {}).filter((d) => d.memberId === m).map((d) => d.kind))].sort().join(',');
+  // 기존 기록(정책 전에 쌓인 건강정보)을 재현: 동의 없이 DB 에 직접 넣어요
+  await env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES('ptdocs',?,NULL,?,NULL,?,?)").bind(id('pain', 59), H0.me, JSON.stringify({ kind: 'pain', memberId: H0.me, author: H0.me, date: '2026-12-01', part: '무릎', lv: 3 }), Date.now()).run();
+
+  // 가입 때 강제하지 않음, 동의 전에는 건강정보만 막힘
+  ok((await st(H)).hconsent === null && !(await getDoc('hconsent', H.me)), 'P11 signup creates no health consent');
+  for (const k of ['pain', 'inbody', 'body']) { const r = await doc(H, id(k, 50), { memberId: H.me, date: '2026-12-20', part: '허리', w: 70, key: 'pt/' + H.me + '/x/a.png' }); ok(r.s === 403 && /별도 동의/.test(r.j.error || '') && !(await getDoc('ptdocs', id(k, 50))), 'P11 no consent: ' + k + ' blocked'); }
+  ok((await doc(H, id('log', 50), { memberId: H.me, date: '2026-12-20', items: [] })).s === 200, 'P11 no consent: other PT features work');
+  // 기존 기록: 지우지 않고 본인만, 동의 자동 처리 없음
+  ok(kindsFor(await st(H0), H0.me) === 'pain' && kindsFor(await st(TH), H0.me) === '' && !(await getDoc('hconsent', H0.me)), 'P11 existing record kept, owner-only, no auto consent');
+  ok((await doc(H0, id('pain', 59), { part: '어깨' })).s === 403 && (await getDoc('ptdocs', id('pain', 59))).part === '무릎', 'P11 existing record not editable without consent');
+
+  // 최초 이용 시 1회 동의 (공유 없음 = 본인만)
+  const ag = await hcons(H, { action: 'agree', agree: true, share: {} });
+  ok(ag.s === 200 && ag.j.hconsent.status === 'active' && ag.j.hconsent.version && ag.j.hconsent.history[0].what === 'agree', 'P11 first-use consent recorded with version and history');
+  ok((await hcons(H, { action: 'agree', agree: true })).s === 400 && (await hcons(H0, { action: 'agree' })).s === 400, 'P11 consent once; agree flag required');
+  const ph = await raw(H, '/ptmedia', { method: 'POST', body: PNG, type: 'image/png' }), pk = (await ph.json()).key;
+  ok((await doc(H, id('pain', 51), { memberId: H.me, date: '2026-12-20', part: '허리', lv: 4 })).s === 200 && (await doc(H, id('inbody', 51), { memberId: H.me, date: '2026-12-20', w: 70, m: 30, f: 20 })).s === 200 && (await doc(H, id('body', 51), { memberId: H.me, date: '2026-12-20', key: pk, angle: '정면' })).s === 200, 'P11 after consent: member records pain/inbody/body');
+  ok((await doc(H, id('pain', 51), { part: '목', lv: 2 })).s === 200 && (await getDoc('ptdocs', id('pain', 51))).part === '목', 'P11 member edits own record');
+  // 기본 열람: 본인만
+  let ts = await st(TH);
+  ok(kindsFor(ts, H.me) === 'log' && JSON.stringify(ts.hshare[H.me]) === '{"pain":false,"inbody":false,"body":false}', 'P11 default owner-only: trainer gets no health records');
+  ok(kindsFor(await st(H), H.me) === 'body,inbody,log,pain', 'P11 member sees own health records');
+  ok((await raw(TH, '/media/' + encodeURIComponent(pk))).status === 403, 'P11 trainer cannot open unshared body photo');
+  ok((await doc(TH, id('inbody', 52), { memberId: H.me, date: '2026-12-20', w: 71 })).s === 403 && (await doc(TH, id('pain', 51), {})).s === 403 && !(await getDoc('ptdocs', id('pain', 51))).seen, 'P11 trainer cannot write/mark unshared items');
+  ok(!(await env.DB.prepare("SELECT 1 FROM docs WHERE col='hlog' AND player=?").bind(H.me).first()), 'P11 no access log while nothing shared');
+  // 항목별 공유: 인바디만
+  ok((await hcons(H, { action: 'share', share: { inbody: true } })).s === 200, 'P11 member shares inbody only');
+  ts = await st(TH);
+  ok(kindsFor(ts, H.me) === 'inbody,log' && ts.hshare[H.me].inbody === true && ts.hshare[H.me].pain === false, 'P11 trainer sees only shared item');
+  ok((await doc(TH, id('inbody', 52), { memberId: H.me, date: '2026-12-21', w: 71 })).s === 200 && (await doc(TH, id('inbody', 51), { w: 1 })).s === 403, 'P11 trainer writes shared item, cannot edit member-authored');
+  const hl = await env.DB.prepare("SELECT data FROM docs WHERE col='hlog' AND player=? AND coach=?").bind(H.me, TH.me).first();
+  ok(hl && JSON.parse(hl.data).n >= 1 && JSON.parse(hl.data).kinds.includes('inbody') && !JSON.parse(hl.data).kinds.includes('pain'), 'P11 trainer view written to access log (who, day, items, count)');
+  ok(((await st(H)).hlog || []).some((x) => x.trainer === TH.me && x.kinds.includes('inbody')), 'P11 member sees trainer access log');
+  // 사진 공유 → 열람 가능(캐시 금지, 기록), 공유 철회 → 즉시 차단
+  ok((await hcons(H, { action: 'share', share: { inbody: true, body: true } })).s === 200, 'P11 member shares body photos');
+  const mr = await raw(TH, '/media/' + encodeURIComponent(pk));
+  ok(mr.status === 200 && /no-store/.test(mr.headers.get('cache-control') || ''), 'P11 shared body photo opens for trainer, not cached');
+  ok(JSON.parse((await env.DB.prepare("SELECT data FROM docs WHERE col='hlog' AND player=? AND coach=?").bind(H.me, TH.me).first()).data).kinds.includes('body'), 'P11 photo view logged');
+  ok(/no-store/.test((await raw(H, '/media/' + encodeURIComponent(pk))).headers.get('cache-control') || ''), 'P11 own health photo not cached either');
+  ok((await hcons(H, { action: 'share', share: { inbody: true } })).s === 200 && (await raw(TH, '/media/' + encodeURIComponent(pk))).status === 403 && kindsFor(await st(TH), H.me) === 'inbody,log', 'P11 unsharing blocks trainer immediately');
+  // 연결 해제 → 즉시 차단
+  ok((await call(H, '/docs', { op: 'delete', col: 'links', id: TH.me + '__' + H.me + '__pt' })).s === 200, 'P11 member unlinks trainer');
+  ok(kindsFor(await st(TH), H.me) === '' && (await doc(TH, id('inbody', 53), { memberId: H.me, w: 72 })).s === 403 && (await doc(TH, id('inbody', 52), {}, 'delete')).s === 403, 'P11 unlink blocks trainer immediately');
+  // 회원은 자기 건강 기록을 누가 썼든 지울 수 있어요
+  ok((await doc(H, id('inbody', 52), {}, 'delete')).s === 200 && !(await getDoc('ptdocs', id('inbody', 52))), 'P11 member deletes trainer-written health record');
+  // 철회(보관 선택): 새 기록 막힘, 남은 기록 본인만, 삭제 가능
+  const wd = await hcons(H, { action: 'withdraw', purge: false });
+  ok(wd.s === 200 && wd.j.hconsent.status === 'withdrawn' && !wd.j.hconsent.share.inbody, 'P11 withdraw consent, sharing off');
+  ok((await doc(H, id('pain', 54), { memberId: H.me, date: '2026-12-21', part: '목' })).s === 403 && (await doc(H, id('pain', 51), { lv: 9 })).s === 403, 'P11 after withdrawal: no new or edited records');
+  ok(kindsFor(await st(H), H.me) === 'body,inbody,log,pain', 'P11 after withdrawal (keep): records retained for owner');
+  // 다시 동의 → 철회(삭제 선택): 건강 기록·사진만 삭제, 다른 기록 유지
+  ok((await hcons(H, { action: 'agree', agree: true, share: {} })).s === 200, 'P11 re-consent after withdrawal');
+  const wp = await hcons(H, { action: 'withdraw', purge: true });
+  ok(wp.s === 200 && wp.j.hconsent.purged.n === 3 && kindsFor(await st(H), H.me) === 'log' && (await raw(H, '/media/' + encodeURIComponent(pk))).status === 404, 'P11 withdraw with delete removes health records and photo only');
+  ok(wp.j.hconsent.history.map((x) => x.what).join(',') === 'agree,share,share,share,withdraw,agree,withdraw', 'P11 consent history kept (' + wp.j.hconsent.history.map((x) => x.what).join(',') + ')');
+  ok(!!(await getDoc('ptdocs', id('pain', 59))) && !(await getDoc('hconsent', H0.me)), 'P11 other member existing record untouched');
+  // 접근기록 1년 보관
+  const old = Date.now() - 400 * 864e5;
+  await env.DB.prepare("INSERT INTO docs(col,id,owner,player,coach,data,updated) VALUES('hlog','hl_old_x',NULL,?,?,'{}',?)").bind(H.me, TH.me, old).run();
+  await scheduledReminders(E);
+  ok(!(await getDoc('hlog', 'hl_old_x')) && !!(await env.DB.prepare("SELECT 1 FROM docs WHERE col='hlog' AND player=?").bind(H.me).first()), 'P11 access logs older than 1 year purged, recent kept');
+  // 탈퇴 시 동의·접근기록도 삭제
+  ok((await call(H, '/account/delete', { password: PW })).s === 200 && !(await getDoc('hconsent', H.me)) && !(await env.DB.prepare("SELECT 1 FROM docs WHERE col='hlog' AND player=?").bind(H.me).first()), 'P11 account deletion removes consent and access logs'); }
 
 /* P5. 연결 해제 → 트레이너 권한 사라짐, 회원 기록은 유지 */
 ok((await call(M, '/docs', { op: 'delete', col: 'links', id: LID })).s === 200, 'P5 member unlinks trainer');
@@ -180,15 +228,37 @@ ok((await call(GT, '/state')).j.billing.used === 3, 'P9 plan usage counts golf p
   ok((await call(A, '/admin/sports', { id: DM.me, sports: ['golf', 'pt'] })).s === 200, 'P12 member with golf+PT');
   await joinTo(DM, (await call(GO, '/code', { sport: 'golf' })).j.code); await joinTo(DM, (await call(PT3, '/code', { sport: 'pt' })).j.code);
   ok((await approve(GO, DM)).s === 200 && (await approve(PT3, DM)).s === 200, 'P12 golf coach and PT trainer both linked');
-  E.PT_HEALTH_OPEN = '1'; // 중지 전에 남은 기록 재현
+  ok((await hcons(DM, { action: 'agree', agree: true, share: ALL })).s === 200, 'P12 member consents and shares all with PT trainer');
   const ph = await raw(DM, '/ptmedia', { method: 'POST', body: PNG, type: 'image/png' }), pj = await ph.json();
   ok((await doc(DM, id('pain', 40), { memberId: DM.me, date: '2026-12-18', part: '어깨' })).s === 200 && (await doc(DM, id('body', 40), { memberId: DM.me, date: '2026-12-18', key: pj.key })).s === 200 && (await doc(DM, id('log', 40), { memberId: DM.me, date: '2026-12-18', items: [] })).s === 200, 'P12 setup: existing PT records');
-  delete E.PT_HEALTH_OPEN;
   const of = (st) => Object.values((st && st.ptdocs) || {}).filter((x) => x.memberId === DM.me).map((x) => x.kind).sort().join(',');
   const sg = (await call(GO, '/state')).j;
   ok(of(sg) === '' && sg.profiles && sg.profiles[DM.me], 'P12 golf-only coach: no PT records of the member (still sees golf member)');
   ok(of((await call(PT3, '/state')).j) === 'body,log,pain' && of((await call(DM, '/state')).j) === 'body,log,pain', 'P12 PT trainer and member see PT records');
   ok((await raw(GO, '/media/' + encodeURIComponent(pj.key))).status === 403 && (await raw(PT3, '/media/' + encodeURIComponent(pj.key))).status === 200 && (await raw(DM, '/media/' + encodeURIComponent(pj.key))).status === 200, 'P12 body photo: golf coach 403, PT trainer and member 200'); }
+
+/* P13. 만 14세 미만: 건강정보는 법정대리인 확인 후에만 (관리자 hconfirm / hreject) */
+{ const kst = () => new Date(Date.now() + 9 * 3600e3 - 120e3).toISOString().slice(0, 16);
+  const minor = async (nm) => { const s = { ip: '10.95.200.' + (ipn++ % 250), email: nm.toLowerCase() + ipn + RUN + '@pt.local' };
+    const r = await call(s, '/auth/signup', { email: s.email, password: PW, name: nm, app: 'pt', space: 'academy', agree: { terms: 1, privacy: 1, overseas: 1, age: 'u14', gname: '보호자', gemail: 'guardian' + ipn + '@pt.local', gok: 1 } });
+    if (r.s !== 200) throw new Error('minor signup ' + JSON.stringify(r.j)); s.me = (await call(s, '/me')).j.me;
+    ok((await call(A, '/admin/minors', { action: 'confirm', id: s.me, method: 'phone', replyAt: kst() })).s === 200, 'P13 setup: account guardian confirmed'); return s; };
+  const K1 = await minor('Kid1'), K2 = await minor('Kid2');
+  const a1 = await hcons(K1, { action: 'agree', agree: true, share: {} });
+  ok(a1.s === 200 && a1.j.hconsent.status === 'guardian_pending' && a1.j.hconsent.minor === true, 'P13 minor consent waits for guardian');
+  const r1 = await doc(K1, id('pain', 70), { memberId: K1.me, date: '2026-12-20', part: '무릎' });
+  ok(r1.s === 403 && /보호자/.test(r1.j.error || '') && !(await getDoc('ptdocs', id('pain', 70))), 'P13 no health collection before guardian confirms');
+  const L1 = ((await call(A, '/admin/minors')).j.minors || []).find((x) => x.id === K1.me);
+  ok(L1 && L1.health && L1.health.status === 'guardian_pending', 'P13 admin sees health guardian request');
+  ok((await call(A, '/admin/minors', { action: 'hconfirm', id: K1.me, method: 'email', replyAt: kst(), replyFrom: 'not-an-email' })).s === 400, 'P13 hconfirm validates evidence');
+  ok((await call(A, '/admin/minors', { action: 'hconfirm', id: K1.me, method: 'phone', replyAt: kst() })).s === 200 && (await getDoc('hconsent', K1.me)).status === 'active', 'P13 admin records guardian health consent');
+  ok(((await getDoc('gproof', K1.me)).events || []).some((e) => e.what === 'hconfirm' && e.scope === 'health'), 'P13 guardian evidence logged');
+  ok((await doc(K1, id('pain', 70), { memberId: K1.me, date: '2026-12-20', part: '무릎' })).s === 200, 'P13 after guardian consent: minor records health info');
+  ok((await call(A, '/admin/minors', { action: 'hconfirm', id: K1.me, method: 'phone', replyAt: kst() })).s === 400, 'P13 hconfirm only for pending');
+  await hcons(K2, { action: 'agree', agree: true, share: ALL });
+  ok((await call(A, '/admin/minors', { action: 'hreject', id: K2.me })).s === 200 && (await getDoc('hconsent', K2.me)).status === 'guardian_rejected' && !(await getDoc('hconsent', K2.me)).share.inbody, 'P13 guardian refusal: health off, sharing off');
+  ok((await doc(K2, id('inbody', 71), { memberId: K2.me, date: '2026-12-20', w: 40 })).s === 403 && !!(await getDoc('profiles', K2.me)), 'P13 refusal blocks health only, account kept');
+  ok((await hcons(K2, { action: 'agree', agree: true })).s === 200 && (await getDoc('hconsent', K2.me)).status === 'guardian_pending', 'P13 minor can ask again'); }
 
 /* P10. 유료 운영 켬: PT 에도 골프와 같은 인원·기록 규칙 */
 ok((await call(A, '/admin/billing/enforce', { on: true })).s === 200, 'P10 enforce ON');
