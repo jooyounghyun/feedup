@@ -744,6 +744,13 @@ async function ptMediaPut(req, env, ME, url) {
   const member = str(url.searchParams.get('member') || ME, 60);
   if (!/^u_[a-z0-9]{4,40}$/.test(member)) return fail('회원 정보가 올바르지 않아요.');
   if (member !== ME && !(await isActivePt(env, ME, member))) return fail('권한이 없어요.', 403);
+  // 비포·애프터 사진(건강정보) 원본은 동의 전에 서버에 올리지 않아요: 회원은 동의(만 14세 미만은 보호자 확인) 후, 트레이너는 회원이 사진을 공유한 동안만
+  if (url.searchParams.get('kind') === 'body') {
+    const ct = (req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!IMG_TYPES[ct]) return fail('비포·애프터는 사진만 올릴 수 있어요.');
+    const hc = await getDoc(env, 'hconsent', member);
+    if (member === ME ? !healthOk(hc) : !healthShared(hc, 'body')) return fail(member === ME ? (hc && hc.status === 'guardian_pending' ? HC_WAIT_MSG : HC_MSG) : HS_MSG, 403);
+  }
   return await mediaPutAt(req, env, 'pt/' + member + '/' + ME + '/');
 }
 async function mediaPutAt(req, env, prefix) {

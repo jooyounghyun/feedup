@@ -666,7 +666,7 @@ function vMe(){
   const mine=links().filter(l=>l.playerId===ME);
   h+='<h2>내 트레이너</h2><div class="card" style="padding:4px 14px">'+(mine.length?mine.map(l=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)"><span style="font-weight:700">'+esc(pName(l.coachId))+(l.status==='pending'?' <span class="badge b-warn">승인 대기</span>':'')+'</span><button class="lnk" style="color:var(--bad)" data-a="unlink" data-v="'+l.id+'">'+(l.status==='pending'?'요청 취소':'연결 해제')+'</button></div>').join(''):'<p class="ds" style="padding:8px 0">연결된 트레이너가 없어요.</p>')+'</div>';
   h+='<div style="display:flex;gap:8px"><input class="inp" data-f="joincode" value="'+esc(S.drafts.joincode||'')+'" placeholder="트레이너에게 받은 코드 6자리" maxlength="8" autocapitalize="characters" style="height:46px"><button class="pill on" data-a="join" style="flex-shrink:0">연결 요청</button></div>';
-  h+='<h2>트레이너 기능</h2><div class="card pad">'+(trainerOn()?'<p class="ds" style="margin:0 0 10px">트레이너 기능을 쓰고 있어요. 위쪽 버튼으로 회원 / 트레이너 화면을 바꿀 수 있어요.</p>'+codeCard(true):'<p class="ds" style="margin:0 0 10px;font-size:13.5px;line-height:1.6">회원을 가르치고 있다면 트레이너 기능을 켜세요. 초대 코드가 만들어지고, 연결된 회원의 운동·식단·인바디를 보고 수업 기록과 피드백을 남길 수 있어요.</p><button class="btn" data-a="starttrainer">트레이너 시작하기</button>')+'</div>';
+  h+='<h2>트레이너 기능</h2><div class="card pad">'+(trainerOn()?'<p class="ds" style="margin:0 0 10px">트레이너 기능을 쓰고 있어요. 위쪽 버튼으로 회원 / 트레이너 화면을 바꿀 수 있어요.</p>'+codeCard(true):'<p class="ds" style="margin:0 0 10px;font-size:13.5px;line-height:1.6">회원을 가르치고 있다면 트레이너 기능을 켜세요. 초대 코드가 만들어지고, 연결된 회원의 운동·식단(통증·인바디·비포·애프터 사진은 회원이 공유한 항목만)을 보고 수업 기록과 피드백을 남길 수 있어요.</p><button class="btn" data-a="starttrainer">트레이너 시작하기</button>')+'</div>';
   if(trainerOn())h+=planCard();
   if(S.mode==='member'||HC())h+=healthCard();
   h+='<h2>휴대폰 알림</h2>'+PUSH.card();
@@ -793,7 +793,7 @@ function ovPain(o){
   h+='<div><span class="lbl">어떤 느낌이에요?</span><div class="grid2" style="grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">'+['찌릿함','뻐근함','쑤심','당김'].map(f=>'<button class="pill red'+(cur.feel===f?' on':'')+'" style="border-radius:10px" data-a="pf" data-v="'+f+'">'+f+'</button>').join('')+'</div></div>';
   h+='<div><label class="lbl" for="pmemo">메모 (선택)</label><textarea id="pmemo" data-f="pmemo" rows="2" placeholder="예: 앉았다 일어날 때 무릎 안쪽이 찌릿해요">'+esc(cur.memo||'')+'</textarea></div>';
   if(!myTrainers().length)h+='<p class="ds" style="margin:0">연결된 트레이너가 없어서 기록만 남아요.</p>';
-  h+='</main><div class="foot"><button class="btn red" data-a="sendpain"'+(cur.part&&cur.lv?'':' disabled')+'>'+(myTrainers().length?'트레이너에게 바로 알리기':'통증 기록하기')+'</button></div>';
+  h+='</main><div class="foot"><button class="btn red" data-a="sendpain"'+(cur.part&&cur.lv?'':' disabled')+'>'+(myTrainers().length&&HC()&&HC().share&&HC().share.pain?'트레이너에게 바로 알리기':'통증 기록하기')+'</button></div>';
   return h;
 }
 function ovDetail(o){
@@ -1032,7 +1032,7 @@ async function uploadBig(file,type,info,say){
     return await API.req('/upload/done',{method:'POST',body:{key:st.key,uploadId:st.uploadId,parts}});
   }catch(e){API.req('/upload/done',{method:'POST',body:{key:st.key,uploadId:st.uploadId,abort:true}}).catch(()=>{});throw e;}
 }
-async function uploadPt(file,member,onp,say){
+async function uploadPt(file,member,onp,say,kind){
   say=say||(()=>{});
   const name=(file.name||'').toLowerCase();
   let type=(file.type||'').toLowerCase();
@@ -1054,7 +1054,7 @@ async function uploadPt(file,member,onp,say){
       if(file.size>40*1024*1024)return await uploadBig(file,type,{kind:'pt',member},say);
     }
   }else throw new Error('사진이나 영상만 올릴 수 있어요.');
-  return await uploadBlob('/api/ptmedia?member='+encodeURIComponent(member),blob,type,onp);
+  return await uploadBlob('/api/ptmedia?member='+encodeURIComponent(member)+(kind?'&kind='+kind:''),blob,type,onp);
 }
 const PLAY='<span class="play" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg></span>';
 function mediaGrid(list,opt){
@@ -1073,7 +1073,8 @@ async function onFile(file,ctx){
   S.up={ctx,msg:'준비 중…'};render();
   try{
     const say=m=>{S.up.msg=m;const el=document.getElementById('upmsg');if(el)el.textContent=m;};
-    const r=await uploadPt(file,member,p=>say('올리는 중 '+Math.round(p*100)+'%'),say);
+    if(ctx==='body'&&!file.type.startsWith('image/'))throw new Error('눈바디는 사진만 올릴 수 있어요.');
+    const r=await uploadPt(file,member,p=>say('올리는 중 '+Math.round(p*100)+'%'),say,ctx==='body'?'body':null);
     if(ctx==='session'){top.s.media=top.s.media||[];top.s.media.push({key:r.key,type:r.type});top.newKeys=(top.newKeys||[]).concat(r.key);}
     else if(ctx==='log'){const [id,l]=curLog(),it=l.items[top.i];l.media=(l.media||[]).concat({key:r.key,type:r.type,ex:it?it.ex:''});saveLog(id,l,true);toast('트레이너가 볼 수 있게 올렸어요.');}
     else if(ctx==='body'){if(r.type!=='image'){API.req('/media/'+r.key,{method:'DELETE'}).catch(()=>{});throw new Error('눈바디는 사진만 올릴 수 있어요.');}if(top.key&&top.fresh)API.req('/media/'+top.key,{method:'DELETE'}).catch(()=>{});top.key=r.key;top.fresh=true;}
