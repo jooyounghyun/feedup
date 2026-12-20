@@ -147,7 +147,14 @@ async function healthConsent(env, ME, b, user) {
       const rows = (await env.DB.prepare("SELECT id, data FROM docs WHERE col='ptdocs' AND player=? AND json_extract(data,'$.kind') IN ('pain','inbody','body')").bind(ME).all()).results || [];
       const pfx = 'pt/' + ME + '/';
       const keys = rows.flatMap((r) => { const d = JSON.parse(r.data); return [d.key, ...(Array.isArray(d.media) ? d.media.map((x) => x && x.key) : [])]; }).filter((k) => typeof k === 'string' && k.startsWith(pfx));
-      await removeMedia(env, keys);
+      // 기록에 붙지 않은 비포·애프터 사진 원본(서버가 purpose=body 로 기록한 파일)도 지워요
+      let cursor;
+      do {
+        const l = await env.MEDIA.list({ prefix: pfx, cursor, include: ['customMetadata'] });
+        l.objects.forEach((o) => { if (o.customMetadata && o.customMetadata.purpose === 'body') keys.push(o.key); });
+        cursor = l.truncated ? l.cursor : undefined;
+      } while (cursor);
+      await removeMedia(env, [...new Set(keys)]);
       for (const r of rows) await delDoc(env, 'ptdocs', r.id);
       next.purged = { at: now, n: rows.length };
     }
@@ -604,7 +611,9 @@ async function write(env, ME, b) {
       const clean = { ...data };
       delete clean.memberId; delete clean.author; delete clean.kind;
       if ('media' in clean) clean.media = (Array.isArray(clean.media) ? clean.media : []).filter((x) => x && typeof x.key === 'string' && x.key.startsWith(pfx) && !x.key.includes('..') && ['image', 'video'].includes(x.type)).slice(0, 12).map((x) => ({ key: x.key, type: x.type, ex: str(x.ex || '', 60) }));
-      if (kind === 'body') { if (typeof clean.key !== 'string' || !clean.key.startsWith(pfx) || clean.key.includes('..')) return fail('사진을 먼저 올려 주세요.'); clean.angle = ['정면', '측면', '후면'].includes(clean.angle) ? clean.angle : '정면'; }
+      if (kind === 'body') { if (typeof clean.key !== 'string' || !clean.key.startsWith(pfx) || clean.key.includes('..')) return fail('사진을 먼저 올려 주세요.');
+        // 새 사진은 비포·애프터 칸에서 (동의 확인 후) 올린 사진만: 서버가 업로드 때 기록한 용도로 확인. 기존 기록의 같은 사진은 그대로 둬요
+        if (!(cur && cur.key === clean.key)) { const o = env.MEDIA ? await env.MEDIA.head(clean.key) : null; const cm = (o && o.customMetadata) || {}; if (cm.purpose !== 'body' || cm.member !== memberId) return fail('비포·애프터 사진 칸에서 올린 사진만 저장할 수 있어요.'); } clean.angle = ['정면', '측면', '후면'].includes(clean.angle) ? clean.angle : '정면'; }
       if (cur) { const keep = new Set(keysOf(clean)); await removeMedia(env, keysOf(cur).filter((k) => !keep.has(k))); }
       await putDoc(env, col, id, { ...clean, kind, memberId, author: ME, createdAt: (cur && cur.createdAt) || Date.now(), updatedAt: Date.now() }, { player: memberId, coach: role === 'trainer' ? ME : null });
       return J({ ok: true });
@@ -745,15 +754,17 @@ async function ptMediaPut(req, env, ME, url) {
   if (!/^u_[a-z0-9]{4,40}$/.test(member)) return fail('회원 정보가 올바르지 않아요.');
   if (member !== ME && !(await isActivePt(env, ME, member))) return fail('권한이 없어요.', 403);
   // 비포·애프터 사진(건강정보) 원본은 동의 전에 서버에 올리지 않아요: 회원은 동의(만 14세 미만은 보호자 확인) 후, 트레이너는 회원이 사진을 공유한 동안만
-  if (url.searchParams.get('kind') === 'body') {
+  // 파일 용도(purpose)는 서버가 저장할 때 파일 메타데이터에 직접 기록하고, 저장·열람 때 이 값만 믿어요 (요청 파라미터를 나중에 다시 믿지 않음)
+  const body = url.searchParams.get('kind') === 'body';
+  if (body) {
     const ct = (req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!IMG_TYPES[ct]) return fail('비포·애프터는 사진만 올릴 수 있어요.');
     const hc = await getDoc(env, 'hconsent', member);
     if (member === ME ? !healthOk(hc) : !healthShared(hc, 'body')) return fail(member === ME ? (hc && hc.status === 'guardian_pending' ? HC_WAIT_MSG : HC_MSG) : HS_MSG, 403);
   }
-  return await mediaPutAt(req, env, 'pt/' + member + '/' + ME + '/');
+  return await mediaPutAt(req, env, 'pt/' + member + '/' + ME + '/', { purpose: body ? 'body' : 'general', member, uploader: ME });
 }
-async function mediaPutAt(req, env, prefix) {
+async function mediaPutAt(req, env, prefix, meta) {
   if (!env.MEDIA) return fail('사진·영상 저장소가 아직 설정되지 않았어요.', 503);
   const ct = (req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   const isImg = !!IMG_TYPES[ct], isVid = !!VID_TYPES[ct];
@@ -763,7 +774,7 @@ async function mediaPutAt(req, env, prefix) {
   const buf = await req.arrayBuffer();
   if (!buf.byteLength || buf.byteLength > max) return fail('파일 용량을 확인해 주세요.', 413);
   const key = prefix + rand(8) + '.' + (IMG_TYPES[ct] || VID_TYPES[ct]);
-  await env.MEDIA.put(key, buf, { httpMetadata: { contentType: ct } });
+  await env.MEDIA.put(key, buf, meta ? { httpMetadata: { contentType: ct }, customMetadata: meta } : { httpMetadata: { contentType: ct } });
   return J({ key, type: isImg ? 'image' : 'video' });
 }
 /* 큰 영상(원본) 나눠 올리기: 소리를 지키려고 압축 못 한 원본을 20MB씩 나눠 R2에 올려요 */
@@ -836,7 +847,9 @@ async function mediaGet(req, env, ME, key) {
   else if (parts[0] === 'pt') {
     if (parts[1] !== ME && !(await isActivePt(env, ME, parts[1]))) return fail('권한이 없어요.', 403);
     // 건강정보 사진(비포·애프터 등): 기기 캐시에 남기지 않고, 트레이너는 회원이 그 항목을 공유한 동안만 보며 본 날은 접근기록에 남겨요
-    hk = await healthMediaKind(env, parts[1], key);
+    // 건강정보 사진 판단: 서버가 업로드 때 기록한 용도(purpose=body) 또는 건강 기록에 붙어 있는지 (예전 사진은 메타데이터가 없어 기록 연결로 판단)
+    const meta = await env.MEDIA.head(key);
+    hk = meta && meta.customMetadata && meta.customMetadata.purpose === 'body' ? 'body' : await healthMediaKind(env, parts[1], key);
     if (parts[1] !== ME) {
       if (hk) {
         if (!healthShared(await getDoc(env, 'hconsent', parts[1]), hk)) return fail('권한이 없어요.', 403);

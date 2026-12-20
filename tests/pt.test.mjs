@@ -98,7 +98,8 @@ ok((await doc(T, id('session', 1), { date: '2026-12-20', memo: '사진', media: 
 ok(JSON.stringify((await getDoc('ptdocs', id('session', 1))).media) === JSON.stringify([{ key: uj.key, type: 'image', ex: '' }]), 'P4 foreign media key dropped');
 ok((await raw(M, '/media/' + encodeURIComponent(uj.key))).status === 200 && (await raw(T, '/media/' + encodeURIComponent(mj.key))).status === 200, 'P4 member and trainer view media');
 ok((await raw(X, '/media/' + encodeURIComponent(uj.key))).status === 403 && (await raw({}, '/media/' + encodeURIComponent(uj.key))).status === 401, 'P4 stranger 403, logged-out 401');
-ok((await doc(T, id('body', 1), { memberId: M.me, date: '2026-12-19', key: uj.key, angle: '측면' })).s === 200 && (await doc(T, id('body', 2), { memberId: M.me, key: 'pt/other/x.png' })).s === 400, 'P4 body photo needs member media key');
+const ubk = (await (await raw(T, '/ptmedia?kind=body&member=' + M.me, { method: 'POST', body: PNG, type: 'image/png' })).json()).key;
+ok((await doc(T, id('body', 1), { memberId: M.me, date: '2026-12-19', key: ubk, angle: '측면' })).s === 200 && (await doc(T, id('body', 3), { memberId: M.me, key: uj.key })).s === 400 && (await doc(T, id('body', 2), { memberId: M.me, key: 'pt/other/x.png' })).s === 400, 'P4 body record needs server-stamped body photo of this member (general upload refused)');
 const bs = await call(M, '/upload/start', { type: 'video/mp4', size: 6 * 1024 * 1024, kind: 'pt' });
 ok(bs.s === 200 && bs.j.key.startsWith('pt/' + M.me + '/' + M.me + '/'), 'P4 big video upload (PT) start');
 ok((await call(X, '/upload/start', { type: 'video/mp4', size: 6 * 1024 * 1024, kind: 'pt', member: M.me })).s === 403, 'P4 stranger big upload for member refused');
@@ -142,6 +143,14 @@ ok((await doc(T, id('session', 1), {}, 'delete')).s === 200 && (await raw(M, '/m
   ok(ph.status === 200 && pk.startsWith('pt/' + H.me + '/'), 'P11 after consent: body photo upload allowed');
   ok((await raw(H, '/ptmedia?kind=body', { method: 'POST', body: MP4, type: 'video/mp4' })).status === 400, 'P11 body upload accepts photos only');
   ok((await raw(TH, '/ptmedia?kind=body&member=' + H.me, { method: 'POST', body: PNG, type: 'image/png' })).status === 403, 'P11 trainer body upload refused while photos unshared');
+  // 파일 용도는 서버가 업로드 때 기록한 것만 믿어요 (요청 파라미터·클라이언트 주장 아님)
+  const gk = (await (await raw(H, '/ptmedia', { method: 'POST', body: PNG, type: 'image/png' })).json()).key; // 일반 PT 사진 경로
+  ok((await doc(H, id('body', 55), { memberId: H.me, date: '2026-12-20', key: gk })).s === 400 && !(await getDoc('ptdocs', id('body', 55))), 'P11 general-path upload cannot be saved as body photo record');
+  const ok2 = await env.MEDIA.head(pk);
+  ok(ok2 && ok2.customMetadata && ok2.customMetadata.purpose === 'body' && ok2.customMetadata.member === H.me, 'P11 server stamps purpose=body on body upload');
+  const orphan = (await (await raw(H, '/ptmedia?kind=body', { method: 'POST', body: PNG, type: 'image/png' })).json()).key; // 체형 용도로 올렸지만 아직 기록에 안 붙은 사진
+  ok((await raw(TH, '/media/' + encodeURIComponent(orphan))).status === 403, 'P11 unattached body-purpose photo: trainer 403 (not treated as general)');
+  ok((await doc(H, id('log', 50), { memberId: H.me, date: '2026-12-20', items: [], media: [{ key: orphan, type: 'image' }] })).s === 200 && (await raw(TH, '/media/' + encodeURIComponent(orphan))).status === 403, 'P11 body-purpose photo attached to workout log stays protected');
   ok((await doc(H, id('pain', 51), { memberId: H.me, date: '2026-12-20', part: '허리', lv: 4 })).s === 200 && (await doc(H, id('inbody', 51), { memberId: H.me, date: '2026-12-20', w: 70, m: 30, f: 20 })).s === 200 && (await doc(H, id('body', 51), { memberId: H.me, date: '2026-12-20', key: pk, angle: '정면' })).s === 200, 'P11 after consent: member records pain/inbody/body');
   ok((await doc(H, id('pain', 51), { part: '목', lv: 2 })).s === 200 && (await getDoc('ptdocs', id('pain', 51))).part === '목', 'P11 member edits own record');
   // 기본 열람: 본인만
@@ -163,6 +172,7 @@ ok((await doc(T, id('session', 1), {}, 'delete')).s === 200 && (await raw(M, '/m
   ok((await hcons(H, { action: 'share', share: { inbody: true, body: true } })).s === 200, 'P11 member shares body photos');
   const mr = await raw(TH, '/media/' + encodeURIComponent(pk));
   ok(mr.status === 200 && /no-store/.test(mr.headers.get('cache-control') || ''), 'P11 shared body photo opens for trainer, not cached');
+  ok((await raw(TH, '/media/' + encodeURIComponent(orphan))).status === 200, 'P11 body-purpose photo opens only once photos are shared');
   ok(JSON.parse((await env.DB.prepare("SELECT data FROM docs WHERE col='hlog' AND player=? AND coach=?").bind(H.me, TH.me).first()).data).kinds.includes('body'), 'P11 photo view logged');
   ok(/no-store/.test((await raw(H, '/media/' + encodeURIComponent(pk))).headers.get('cache-control') || ''), 'P11 own health photo not cached either');
   ok((await raw(TH, '/ptmedia?kind=body&member=' + H.me, { method: 'POST', body: PNG, type: 'image/png' })).status === 200, 'P11 trainer body upload allowed while photos shared');
@@ -258,7 +268,7 @@ ok((await call(GT, '/state')).j.billing.used === 3, 'P9 plan usage counts golf p
   await joinTo(DM, (await call(GO, '/code', { sport: 'golf' })).j.code); await joinTo(DM, (await call(PT3, '/code', { sport: 'pt' })).j.code);
   ok((await approve(GO, DM)).s === 200 && (await approve(PT3, DM)).s === 200, 'P12 golf coach and PT trainer both linked');
   ok((await hcons(DM, { action: 'agree', agree: true, share: ALL })).s === 200, 'P12 member consents and shares all with PT trainer');
-  const ph = await raw(DM, '/ptmedia', { method: 'POST', body: PNG, type: 'image/png' }), pj = await ph.json();
+  const ph = await raw(DM, '/ptmedia?kind=body', { method: 'POST', body: PNG, type: 'image/png' }), pj = await ph.json();
   ok((await doc(DM, id('pain', 40), { memberId: DM.me, date: '2026-12-18', part: '어깨' })).s === 200 && (await doc(DM, id('body', 40), { memberId: DM.me, date: '2026-12-18', key: pj.key })).s === 200 && (await doc(DM, id('log', 40), { memberId: DM.me, date: '2026-12-18', items: [] })).s === 200, 'P12 setup: existing PT records');
   const of = (st) => Object.values((st && st.ptdocs) || {}).filter((x) => x.memberId === DM.me).map((x) => x.kind).sort().join(',');
   const sg = (await call(GO, '/state')).j;
