@@ -7,7 +7,7 @@ import { makePay } from './pay.js';
 import { adminBiz } from './biz.js';
 
 const FIELD = 'golf';
-const TERMS_VERSION = '2026-10-draft';
+const TERMS_VERSION = '2026-12-21';
 const SESS = 'fu_sess';
 const SESSION_DAYS = 30;
 const enc = new TextEncoder();

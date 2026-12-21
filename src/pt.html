@@ -305,7 +305,7 @@ const PIMG=new Set(['squat','rdl','deadlift','goblet','legpress','lunge','bss','
 const figOf=(e,w,h)=>PIMG.has(e.id)?'<img class="pimg" src="/pt-img/'+e.id+'.png" width="'+(w||120)+'" height="'+(h||90)+'" alt="'+esc(e.name)+' 시작 자세와 끝 자세" loading="lazy" decoding="async">':svg(FIG[e.fig||PARTFIG[e.part]]||FIG.squat,w,h);
 
 /* ---------- 기본 ---------- */
-const TERMS_VERSION='2026-10-draft';
+const TERMS_VERSION='2026-12-21';
 const pad=n=>String(n).padStart(2,'0');
 const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const today=()=>ymd(new Date());
